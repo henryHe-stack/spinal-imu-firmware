@@ -1,3 +1,4 @@
+import { DrivingMonitor } from "./driving-posture.js";
 import { DemoSource } from "./demo.js";
 import { attachMeasurement, DesktopSerialSource, desktopHost } from "./desktop.js";
 import { applyNeutral, quaternionAngleDegrees, quaternionToEulerDegrees, relativeQuaternion } from "./math.js";
@@ -34,14 +35,58 @@ const state = {
 const pendingCommands = new Map();
 const segmentRows = new Map([...document.querySelectorAll("[data-segment]")].map((row) => [row.dataset.segment, [...row.querySelectorAll("td")]]));
 let registration = null, segmentReference = null, sourceEpoch = 0;
+let reviewNeutral = null;
+
+const monitor = new DrivingMonitor();
+const mainOutput = $("#driveMain"), c4Output = $("#driveC4"), phaseOutput = $("#drivePhase");
+const LIVE_POSE_TIMEOUT_MS = 500;
+let lastCompleteAt = null;
+let liveDriving = {result: null, phase: ""};
+function showDriving(result, phase = "") {
+  phaseOutput.textContent = phase;
+  for (const [output, rule] of [[mainOutput, result?.main], [c4Output, result?.c4]]) {
+    output.dataset.level = String(rule?.rank ?? 0);
+    output.textContent = rule?.direction
+      ? `${rule.state} · ${rule.direction} ${rule.angle.toFixed(1)}° · ${rule.seconds.toFixed(1)} 秒`
+      : rule?.state ?? result?.status ?? "等待数据";
+  }
+}
+
+function setLiveDriving(result, phase = "") {
+  liveDriving = {result, phase};
+  if (timeline.live) showDriving(result, phase);
+}
+
+function activeRegistration(snapshot) {
+  return snapshot?.phase || (state.mode === "demo" && $("#demoMode").value === "driving") ? null : registration;
+}
+
+function currentSegments(snapshot) {
+  return segmentPose(snapshot, activeRegistration(snapshot), displayedSegmentReference(snapshot));
+}
+
+function displayedSegmentReference(snapshot) {
+  const reference = !timeline.live && reviewNeutral ? reviewNeutral.segments : segmentReference;
+  return snapshot?.sourceEpoch === reference?.epoch ? reference?.pairs : null;
+}
+
+function displayNeutral() {
+  return !timeline.live && reviewNeutral ? reviewNeutral.nodes : state.neutral;
+}
 
 function beginSource() {
+  monitor.reset();
+  state.neutral = {};
+  reviewNeutral = null;
+  lastCompleteAt = null;
+  setLiveDriving(null);
   // A newly connected device may reuse a sequence seen in an older session.
   // Never assemble its partial frame using previous devices' node samples.
   state.latest = {}; state.nodeSequences = {};
   state.lastSequence = null; state.lastHistorySequence = null; state.dataGap = true;
   sourceEpoch += 1;
   segmentReference = null;
+  curves.invalidate();
   renderSegments(null);
 }
 
@@ -51,7 +96,7 @@ const timeline = new PoseTimeline({
   playButton: elements.playback, liveButton: elements.live, onSelect: renderSnapshot,
   hostTime: elements.timelineHostTime, previousButton: elements.previousFrame, nextButton: elements.nextFrame, speed: elements.playbackSpeed,
 });
-const curves = new SignalCurves({ timeline, getNeutral: () => state.neutral });
+const curves = new SignalCurves({ timeline, getNeutral: displayNeutral, getSegments: currentSegments });
 timeline.angleFor = (snapshot) => curves.signals(snapshot).relative.C0C7;
 bindWorkspaceWindows({ onChange: (name) => {
   curves.setActive(name === "curves");
@@ -67,6 +112,13 @@ function showToast(message) {
 }
 
 function setConnection(mode, label) {
+  if (mode === "idle" || mode === "error") {
+    monitor.reset();
+    lastCompleteAt = null;
+    setLiveDriving({status: label});
+    if (timeline.live && state.mode === "demo") elements.modelState.textContent = "模拟已停止 · 保留最后姿态";
+  }
+  $("#demoMode").disabled = mode === "demo" || mode === "measure";
   state.mode = mode;
   elements.connection.textContent = label;
   elements.lamp.className = `status-lamp ${mode === "serial" || mode === "demo" || mode === "measure" ? "status-live" : mode === "error" ? "status-error" : "status-idle"}`;
@@ -81,8 +133,8 @@ function formatBytes(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function adjustedSample(node, sample) {
-  return { ...sample, q: applyNeutral(sample.q, state.neutral[node]) };
+function adjustedSample(node, sample, neutral = displayNeutral()) {
+  return { ...sample, q: applyNeutral(sample.q, neutral[node]) };
 }
 
 function updateCard(node, sample, immediate, displayMode) {
@@ -106,19 +158,20 @@ function updateCard(node, sample, immediate, displayMode) {
   return adjusted;
 }
 
-function updateRelativeAngles(samples) {
-  const pairs = [["C0", "C4", "c0c4Angle"], ["C4", "C7", "c4c7Angle"], ["C0", "C7", "c0c7Angle"]];
-  for (const [from, to, target] of pairs) {
-    $(`#${target}`).textContent = `${quaternionAngleDegrees(relativeQuaternion(samples[from].q, samples[to].q)).toFixed(1)}°`;
+function updateRelativeAngles(snapshot) {
+  const values = curves.signals(snapshot).relative;
+  for (const key of ["C0C4", "C4C7", "C0C7"]) {
+    const angle = values[key];
+    $(`#${key.toLowerCase()}Angle`).textContent = Number.isFinite(angle) ? `${angle.toFixed(1)}°` : "—";
   }
 }
 
 function renderSegments(snapshot) {
   const desktopMeasure = state.mode === "measure";
-  const reference = snapshot?.sourceEpoch === segmentReference?.epoch ? segmentReference?.pairs : null;
-  const result = snapshot && !desktopMeasure ? segmentPose(snapshot, registration, reference) : null;
+  const reference = displayedSegmentReference(snapshot);
+  const result = snapshot && !desktopMeasure ? currentSegments(snapshot) : null;
   $("#segmentState").textContent = desktopMeasure ? "角度见正式测量页" : !result ? "等待三节点" :
-    `${registration ? "已加载配准" : "未配准 · 工程预览"} / ${reference ? "相对中立位" : "未归零"}`;
+    `${snapshot.phase ? "模拟坐标" : activeRegistration(snapshot) ? "已加载配准" : "未配准 · 工程预览"} / ${reference ? "相对中立位" : "未归零"}`;
   for (const [key, cells] of segmentRows) {
     const pair = result?.[key];
     for (const [index, axis] of ["flexion", "lateral", "axial"].entries())
@@ -129,13 +182,24 @@ function renderSegments(snapshot) {
 
 function renderSnapshot(snapshot, immediate = false) {
   if (!snapshot) return;
-  const adjusted = {};
+  if (timeline.live && reviewNeutral) {
+    reviewNeutral = null;
+    curves.invalidate();
+  }
   const displayMode = timeline.live && state.measureKind !== "REPLAY" ? "实时" : "回放";
-  for (const node of NODE_IDS) adjusted[node] = updateCard(node, snapshot.samples[node], immediate, displayMode);
-  spineView.update(adjusted, immediate);
-  updateRelativeAngles(adjusted);
+  for (const node of NODE_IDS) updateCard(node, snapshot.samples[node], immediate, displayMode);
+  spineView.update(snapshot.samples, immediate, activeRegistration(snapshot), displayNeutral());
+  if (timeline.live) showDriving(liveDriving.result, liveDriving.phase);
+  else showDriving(snapshot.driving, snapshot.phase);
+  updateRelativeAngles(snapshot);
   renderSegments(snapshot);
   elements.modelState.textContent = displayMode === "实时" ? "驾驶员三节点实时驱动" : "历史姿态回放";
+  if (snapshot.phase) {
+    const {result, phase} = timeline.live ? liveDriving : {result: snapshot.driving, phase: snapshot.phase};
+    if (phase) elements.modelState.textContent = `${phase} · ${result?.main?.state ?? result?.status ?? displayMode}`;
+    else if (state.mode === "idle" || state.mode === "error")
+      elements.modelState.textContent = "模拟已停止 · 保留最后姿态";
+  }
   elements.timestamp.textContent = Number.isFinite(snapshot.timestampUs) ? `${(snapshot.timestampUs / 1_000_000).toFixed(3)} s` : "—";
 }
 
@@ -157,7 +221,7 @@ function processFrame(frame, rawLine = "") {
   if (state.lastSequence !== null && frame.sequence !== state.lastSequence) {
     const delta = (frame.sequence - state.lastSequence) >>> 0;
     if (delta < 0x80000000) state.lostCount += delta - 1;
-    else { state.lastHistorySequence = null; state.dataGap = true; sourceEpoch += 1; segmentReference = null; }
+    else { state.lastHistorySequence = null; state.dataGap = true; sourceEpoch += 1; segmentReference = null; monitor.reset(); state.neutral = {}; curves.invalidate(); }
     if (delta !== 1) state.dataGap = true;
   }
   state.lastSequence = frame.sequence;
@@ -169,8 +233,26 @@ function processFrame(frame, rawLine = "") {
   if (frame.samples.some((sample) => sample.valid === false)) state.dataGap = true;
 
   const snapshot = buildCompleteSnapshot(frame);
-  if (snapshot) { timeline.add(snapshot); state.dataGap = false; }
-  else if (timeline.live) {
+  if (snapshot) {
+    if (lastCompleteAt !== null && state.lastFrameAt - lastCompleteAt > LIVE_POSE_TIMEOUT_MS)
+      monitor.breakContinuity();
+    lastCompleteAt = state.lastFrameAt;
+    snapshot.phase = frame.phase ?? "";
+    snapshot.driving = registration || state.mode === "demo" ? monitor.step(snapshot, activeRegistration(snapshot))
+      : {status: "载入三节点配准后归零"};
+    if (snapshot.driving.status === "个人中立位已建立" && state.mode !== "measure") {
+      segmentReference = {pairs: monitor.reference.pairs, epoch: sourceEpoch};
+      state.neutral = Object.fromEntries(NODE_IDS.map(node => [node,snapshot.samples[node].q]));
+      curves.invalidate();
+    }
+    setLiveDriving(snapshot.driving, snapshot.phase);
+    timeline.add(snapshot);
+    state.dataGap = false;
+  } else if (frame.samples.some(sample => sample.valid === false)) {
+    monitor.breakContinuity();
+    setLiveDriving({status: "数据不足"});
+  }
+  if (!snapshot && timeline.live) {
     // A single-node bring-up stream remains visible before all three nodes
     // have produced a matching acquisition cycle for model reconstruction.
     for (const sample of frame.samples) updateCard(sample.node, sample, false, "实时");
@@ -198,7 +280,7 @@ function appendRows(frame) {
       state.rows.push([receivedAt, frame.sequence, sample.node, sample.timestampRawUs ?? sample.timestampUs, "", "", "", "", "", "", "", sample.calibration, sample.flags]);
       continue;
     }
-    const q = adjustedSample(sample.node, sample).q;
+    const q = adjustedSample(sample.node, sample, state.neutral).q;
     const e = quaternionToEulerDegrees(q);
     state.rows.push([receivedAt, frame.sequence, sample.node, sample.timestampRawUs ?? sample.timestampUs, q.w, q.x, q.y, q.z, e.roll, e.pitch, e.yaw, sample.calibration, sample.flags]);
   }
@@ -294,24 +376,39 @@ elements.connect.addEventListener("click", async () => {
 elements.demo.addEventListener("click", async () => {
   if (state.mode === "demo") { demo.stop(); setConnection("idle", "等待连接"); return; }
   if (state.mode === "serial") await serial.disconnect();
-  beginSource(); demo.start(); setConnection("demo", "模拟数据运行中");
+  startDemo();
 });
 
 elements.neutral.addEventListener("click", () => {
   const liveSerial = state.mode === "measure" && state.measureKind === "SERIAL";
   const reference = timeline.live && liveSerial ? state.latest : timeline.currentSnapshot()?.samples ?? state.latest;
-  if ((timeline.live && liveSerial && performance.now() - state.lastFrameAt > 500) ||
+  if ((timeline.live && liveSerial && performance.now() - state.lastFrameAt > LIVE_POSE_TIMEOUT_MS) ||
       !NODE_IDS.every((node) => reference[node]?.q)) { showToast("需要先接收到 C0、C4、C7 三个节点的有效数据"); return; }
-  for (const node of NODE_IDS) state.neutral[node] = { ...reference[node].q };
   const selected = timeline.currentSnapshot();
+  const liveReady = lastCompleteAt !== null && performance.now() - lastCompleteAt <= LIVE_POSE_TIMEOUT_MS &&
+    selected?.sourceEpoch === sourceEpoch && selected.sequence === state.lastSequence;
+  const wantsDrivingNeutral = timeline.live && (state.mode === "demo" || (state.mode === "serial" && registration));
+  if (wantsDrivingNeutral) {
+    if (!liveReady) { showToast("等待三节点有效实时帧后再归零"); return; }
+    monitor.requestNeutral();
+    setLiveDriving({status: "保持中立位静止 1 秒"}, selected.phase);
+    showToast("保持中立位静止 1 秒");
+    return;
+  }
+  const nodes = Object.fromEntries(NODE_IDS.map(node => [node, { ...reference[node].q }]));
   const pairs = state.mode !== "measure" && selected?.sourceEpoch === sourceEpoch &&
-    (!timeline.live || (performance.now() - state.lastFrameAt <= 500 && selected.sequence === state.lastSequence)) &&
-    captureSegmentReference(selected, registration);
-  if (pairs) segmentReference = { pairs, epoch: sourceEpoch };
+    captureSegmentReference(selected, activeRegistration(selected));
+  const reviewOnly = !timeline.live && (state.mode === "demo" || (state.mode === "serial" && registration));
+  if (reviewOnly) reviewNeutral = {nodes, segments: pairs ? {pairs, epoch: sourceEpoch} : null};
+  else {
+    state.neutral = nodes;
+    if (pairs) segmentReference = {pairs, epoch: sourceEpoch};
+  }
   curves.invalidate();
   renderSnapshot(timeline.currentSnapshot(), true);
   timeline.draw();
-  showToast("显示中的三节点姿态已设为中立位，曲线已同步更新");
+  showToast(reviewOnly ? "已设置临时回看零位，实时预警继续使用实测零位" :
+    "显示中的三节点姿态已设为中立位，曲线已同步更新");
 });
 
 async function setRegistration(file = null) {
@@ -319,8 +416,15 @@ async function setRegistration(file = null) {
     if (file?.size > 32_768) throw new Error("配准 JSON 超过 32 KB");
     registration = file ? parseRegistration(JSON.parse(await file.text())) : null;
     segmentReference = null;
+    reviewNeutral = null;
+    monitor.reset();
+    curves.invalidate();
+    setLiveDriving({status: "配准已变更，请重新归零"});
     const selected = timeline.currentSnapshot();
-    renderSegments(!timeline.live || (selected?.sourceEpoch === sourceEpoch && selected.sequence === state.lastSequence) ? selected : null);
+    if (selected && (!timeline.live || (selected.sourceEpoch === sourceEpoch && selected.sequence === state.lastSequence)))
+      renderSnapshot(selected, true);
+    else renderSegments(null);
+    timeline.draw();
     showToast(file ? "已加载配准；分段角度需重新归零" : "已清除配准");
   } catch (error) { showToast(`配准无效：${error.message}`); }
 }
@@ -347,6 +451,11 @@ window.setInterval(() => {
   if (state.mode === "measure" && state.measureKind === "SERIAL" && state.lastFrameAt !== null && now - state.lastFrameAt > 500)
     markDesktopStale("等待新帧");
   if (state.mode === "serial" && timeline.live && now - state.lastFrameAt > 500) renderSegments(null);
+  if ((state.mode === "serial" || state.mode === "measure" && state.measureKind === "SERIAL") &&
+      (lastCompleteAt === null || now - lastCompleteAt > LIVE_POSE_TIMEOUT_MS)) {
+    monitor.breakContinuity();
+    setLiveDriving({status: "等待三节点新帧"});
+  }
   const seconds = (now - state.rateWindowAt) / 1000;
   elements.sampleRate.textContent = (state.framesThisWindow / seconds).toFixed(1);
   state.framesThisWindow = 0; state.rateWindowAt = now;
@@ -372,6 +481,11 @@ document.querySelectorAll("[data-device-command]").forEach((button) => button.ad
   }
   finally { button.disabled = false; }
 }));
-if (new URLSearchParams(window.location.search).get("demo") === "1") {
-  demo.start(); setConnection("demo", "模拟数据运行中");
+function startDemo() {
+  beginSource();
+  const driving = $("#demoMode").value === "driving";
+  if (driving) monitor.requestNeutral();
+  setConnection("demo", "模拟数据运行中");
+  demo.start(driving);
 }
+if (new URLSearchParams(window.location.search).get("demo") === "1") startDemo();

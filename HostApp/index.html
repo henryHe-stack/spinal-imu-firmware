@@ -29,6 +29,7 @@
             <option>921600</option>
           </select>
         </div>
+        <div class="port-config"><label for="demoMode">模拟场景</label><select id="demoMode"><option value="driving">驾驶验证</option><option value="motion">连续运动</option></select></div>
         <button id="demoButton" class="button button-secondary" type="button">运行模拟数据</button>
         <button id="connectButton" class="button button-primary" type="button">
           <span class="button-dot"></span><span>连接串口</span>
@@ -81,10 +82,12 @@
           <div class="scene-toolbar">
             <div class="view-presets" aria-label="模型预设视角">
               <button type="button" data-preset="driver" aria-pressed="true">全身视角</button>
+              <button type="button" data-preset="front" aria-pressed="false">正面</button>
+              <button type="button" data-preset="side" aria-pressed="false">正侧面</button>
               <button type="button" data-preset="back" aria-pressed="false">后侧观察</button>
               <button type="button" data-preset="neck" aria-pressed="false">颈部聚焦</button>
             </div>
-            <div class="layer-controls"><label><input id="seatGhost" type="checkbox" checked />座椅透视</label><label><input id="bodyGhost" type="checkbox" checked />人体透视</label></div>
+            <div class="layer-controls"><label><input id="seatGhost" type="checkbox" checked />座椅透视</label><label><input id="bodyGhost" type="checkbox" />人体透视</label></div>
           </div>
           <div class="spine-stage">
             <canvas id="spineCanvas" aria-label="由 C0、C4、C7 姿态驱动的驾驶员人体与脊柱模型"></canvas>
@@ -109,6 +112,10 @@
             <div><span>C4 → C7 相对角</span><strong id="c4c7Angle">—</strong></div>
             <div><span>C0 → C7 总相对角</span><strong id="c0c7Angle">—</strong></div>
           </footer>
+          <section class="drive-monitor" aria-label="驾驶姿态预警">
+            <header><h3>驾驶姿态预警</h3><span id="drivePhase"></span></header>
+            <div class="drive-rules"><div><small>颈部整体 · C0 相对 C7</small><strong id="driveMain">等待数据</strong></div><div><small title="C4 沿用带前后方向的总重力倾角及独立侧屈角。混合动作时，其读数可与三节点前屈角不同。">C4 对照 · 重力倾角</small><strong id="driveC4">等待数据</strong></div></div>
+          </section>
           <details class="segment-panel" id="segmentPanel">
             <summary>分段角度 <span id="segmentState">等待三节点</span></summary>
             <table aria-label="分段有符号角度（度）">

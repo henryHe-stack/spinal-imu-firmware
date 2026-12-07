@@ -281,3 +281,15 @@ h3 { font-size: 13px; font-weight: 600; }
 }
 @media (hover: none) { .view-tools-small { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+.drive-monitor { margin: 12px 18px; padding: 12px 14px; border: 1px solid #c9d8e1; border-radius: 9px; background: #f7fafb; }
+.drive-monitor header, .drive-rules { display:flex; flex-wrap:wrap; gap:8px 18px; align-items: baseline; }
+.drive-monitor h3 { margin:0; font-size:14px; color:#263f52; }
+#drivePhase { color:#496478; font-size:12px; }
+.drive-rules { margin-top:10px; }
+.drive-rules div { flex:1 1 175px; }
+.drive-rules small, .drive-rules strong { display:block; }
+.drive-rules small { color:#566c7c; font-size:12px; }
+.drive-rules strong { color:#174f50; margin-top:3px; font-size:14px; font-variant-numeric:tabular-nums; }
+.drive-rules [data-level="1"] { color:#785715; }
+.drive-rules [data-level="2"], .drive-rules [data-level="3"] { color:#a83223; }

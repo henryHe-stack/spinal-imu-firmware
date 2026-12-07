@@ -45,7 +45,9 @@ export function segmentPose(snapshot, registration = null, neutral = null) {
     const sample = snapshot?.samples?.[node];
     const q = normalized(sample?.q);
     if (!sample || sample.valid === false || !q) faults[node] = "节点不可用";
-    else if (sample.quaternionNorm !== undefined && Math.abs(sample.quaternionNorm - 1) > 0.001) faults[node] = "四元数模长异常";
+    else if (sample.quaternionNorm !== undefined &&
+      (!Number.isFinite(sample.quaternionNorm) || Math.abs(sample.quaternionNorm - 1) > 0.001))
+      faults[node] = "四元数模长异常";
     else if (sample.sampleTimeKnown === false || !Number.isFinite(sample.timestampUs) || !Number.isFinite(snapshot.timestampUs)) faults[node] = "无设备时间";
     else if (sample.timestampUs > snapshot.timestampUs || snapshot.timestampUs - sample.timestampUs > 30_000) faults[node] = "节点数据过旧";
     else {

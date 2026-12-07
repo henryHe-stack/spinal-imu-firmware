@@ -10,8 +10,8 @@ const MARGIN = { left: 49, right: 14, top: 22, bottom: 35 };
 // derived signals, invalidating them when the neutral reference changes. All
 // charts share one x domain, hover cursor and selected frame; no second buffer.
 export class SignalCurves {
-  constructor({ timeline, getNeutral }) {
-    this.timeline = timeline; this.getNeutral = getNeutral;
+  constructor({ timeline, getNeutral, getSegments }) {
+    this.timeline = timeline; this.getNeutral = getNeutral; this.getSegments = getSegments;
     this.active = false; this.mode = "nodes"; this.signal = "orientation";
     this.visible = [true, true, true]; this.customDomain = null; this.hoverIndex = -1;
     this.cache = new WeakMap(); this.cards = []; this.timer = null; this.lastDraw = 0;
@@ -27,7 +27,8 @@ export class SignalCurves {
   }
 
   signals(snapshot) {
-    if (!this.cache.has(snapshot)) this.cache.set(snapshot, frameSignals(snapshot, this.getNeutral()));
+    if (!this.cache.has(snapshot))
+      this.cache.set(snapshot, frameSignals(snapshot, this.getNeutral(), this.getSegments(snapshot)));
     return this.cache.get(snapshot);
   }
 
@@ -192,7 +193,7 @@ export class SignalCurves {
     const mode = this.timeline.live ? "实时" : this.timeline.playing ? "回放" : "历史";
     $("#curveMode").textContent = mode; $("#curveMode").classList.toggle("history", !this.timeline.live);
     $("#curveSelectedTime").textContent = selected ? timeLabel(selected.timestampUs / 1_000_000) : "—";
-    $("#curveReference").textContent = this.mode === "relative" ? "最短相对旋转角 / ° · 与模型使用相同中立位" : signalMetadata(this.signal, selected).note;
+    $("#curveReference").textContent = this.mode === "relative" ? "最短相对旋转角 / ° · 采用分段角度的配准与零位" : signalMetadata(this.signal, selected).note;
     const domain = this.domain();
     const first = Math.max(0, nearestFrameIndex(history, domain[0]) - 1), last = Math.min(history.length - 1, nearestFrameIndex(history, domain[1]) + 1);
     const frames = history.slice(first, last + 1);

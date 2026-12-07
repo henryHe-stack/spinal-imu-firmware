@@ -6,9 +6,9 @@ import { NODE_IDS } from "./protocol.js";
 
 export const AXIS_COLORS = ["#2867c4", "#11999e", "#be8149"];
 export const PAIRS = [
-  { key: "C0C4", from: "C0", to: "C4", label: "C0–C4", color: "#2867c4" },
-  { key: "C4C7", from: "C4", to: "C7", label: "C4–C7", color: "#11999e" },
-  { key: "C0C7", from: "C0", to: "C7", label: "C0–C7", color: "#8b69b7" },
+  { key: "C0C4", segment: "upper", from: "C0", to: "C4", label: "C0–C4", color: "#2867c4" },
+  { key: "C4C7", segment: "lower", from: "C4", to: "C7", label: "C4–C7", color: "#11999e" },
+  { key: "C0C7", segment: "overall", from: "C0", to: "C7", label: "C0–C7", color: "#8b69b7" },
 ];
 export const SIGNALS = {
   orientation: { label: "姿态角", unit: "°", axes: ["Roll", "Pitch", "Yaw"], note: "姿态角 / ° · 与模型使用相同中立位" },
@@ -23,7 +23,7 @@ export function signalMetadata(signal, snapshot) {
   return { ...base, unit, note: `${base.label} / ${unit} · 固件 BNO055 单位换算` };
 }
 
-export function frameSignals(snapshot, neutral = {}) {
+export function frameSignals(snapshot, neutral = {}, segments = null) {
   const nodes = {}, quaternions = {};
   for (const node of NODE_IDS) {
     const sample = snapshot.samples[node];
@@ -36,9 +36,10 @@ export function frameSignals(snapshot, neutral = {}) {
       gyroscope: sample.gyroscope ?? null,
     };
   }
-  const relative = Object.fromEntries(PAIRS.map(({ key, from, to }) => [key,
-    quaternionAngleDegrees(relativeQuaternion(quaternions[from], quaternions[to])),
-  ]));
+  const relative = Object.fromEntries(PAIRS.map(({ key, segment, from, to }) => {
+    const q = segments ? segments[segment]?.q : relativeQuaternion(quaternions[from], quaternions[to]);
+    return [key, q ? quaternionAngleDegrees(q) : null];
+  }));
   return { nodes, relative };
 }
 

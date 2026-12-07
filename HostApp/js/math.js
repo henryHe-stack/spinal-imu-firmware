@@ -17,8 +17,9 @@ export function relativeQuaternion(from, to) {
 }
 
 export function quaternionAngleDegrees(q) {
-  const w = Math.min(1, Math.max(-1, Math.abs(q.w)));
-  return (2 * Math.acos(w) * 180) / Math.PI;
+  const scalar = Math.abs(q.w), vector = Math.hypot(q.x, q.y, q.z);
+  if (!Number.isFinite(scalar) || !Number.isFinite(vector) || scalar + vector === 0) return NaN;
+  return (2 * Math.atan2(vector, scalar) * 180) / Math.PI;
 }
 
 export function quaternionToEulerDegrees(q) {

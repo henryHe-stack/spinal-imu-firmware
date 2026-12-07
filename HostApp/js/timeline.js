@@ -153,15 +153,29 @@ export class PoseTimeline {
     // Render the entire retained interval with a bounded point count; older
     // selected timestamps remain visible rather than disappearing off-chart.
     const last = this.history.length - 1, step = Math.max(1, Math.ceil(this.history.length / 650));
-    let maxAngle = 15; for (const frame of this.history) maxAngle = Math.max(maxAngle, this.angleFor(frame));
-    const point = (index) => [index / last * width, height - 4 - this.angleFor(this.history[index]) / maxAngle * (height - 22)];
-    ctx.beginPath(); ctx.moveTo(...point(0));
-    for (let i = step; i < last; i += step) ctx.lineTo(...point(i));
-    ctx.lineTo(...point(last)); ctx.strokeStyle = "#598ccc"; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.lineTo(width, height); ctx.lineTo(0, height); ctx.closePath();
-    const fill = ctx.createLinearGradient(0, 0, 0, height); fill.addColorStop(0, "#598ccc28"); fill.addColorStop(1, "#598ccc02"); ctx.fillStyle = fill; ctx.fill();
+    const angles = this.history.map(frame => this.angleFor(frame));
+    let maxAngle = 15;
+    for (const angle of angles) if (Number.isFinite(angle)) maxAngle = Math.max(maxAngle, angle);
+    const point = (index) => [index / last * width, height - 4 - angles[index] / maxAngle * (height - 22)];
+    const fill = ctx.createLinearGradient(0, 0, 0, height); fill.addColorStop(0, "#598ccc28"); fill.addColorStop(1, "#598ccc02"); ctx.fillStyle = fill;
+    ctx.strokeStyle = "#598ccc"; ctx.lineWidth = 1.5;
+    let start = -1;
+    for (let i = 0; i <= last + 1; i++) {
+      if (Number.isFinite(angles[i])) {
+        if (start < 0) start = i;
+      } else if (start >= 0) {
+        const end = i - 1;
+        ctx.beginPath(); ctx.moveTo(...point(start));
+        for (let j = start + step; j < end; j += step) ctx.lineTo(...point(j));
+        ctx.lineTo(...point(end)); ctx.stroke();
+        ctx.lineTo(point(end)[0], height); ctx.lineTo(point(start)[0], height); ctx.closePath(); ctx.fill();
+        start = -1;
+      }
+    }
     const [x, y] = point(this.index); ctx.strokeStyle = this.live ? "#8bb4dd" : "#c7a35f";
     ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
-    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(Math.min(width - 3, Math.max(3, x)), y, 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    if (Number.isFinite(angles[this.index])) {
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(Math.min(width - 3, Math.max(3, x)), y, 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
   }
 }

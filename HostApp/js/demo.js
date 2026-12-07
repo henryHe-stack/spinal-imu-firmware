@@ -1,3 +1,4 @@
+import { drivingFrame } from "./driving-demo.js";
 import { eulerDegreesToQuaternion } from "./math.js";
 
 export class DemoSource {
@@ -8,7 +9,9 @@ export class DemoSource {
     this.startedAt = 0;
   }
 
-  start() {
+  start(driving = false) {
+    this.driving = driving;
+    this.sequence = 0;
     this.startedAt = performance.now();
     this.timer = window.setInterval(() => this.emit(), 20);
   }
@@ -19,6 +22,11 @@ export class DemoSource {
   }
 
   emit() {
+    if (this.driving) {
+      const frame = drivingFrame(this.sequence++);
+      this.onFrame(frame, frame.phase);
+      return;
+    }
     const t = (performance.now() - this.startedAt) / 1000;
     const baseYaw = 8 * Math.sin(t * 0.55);
     const values = {
