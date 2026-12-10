@@ -130,3 +130,33 @@ IMU,42,C0,842013,1,0,0,0,3,0,9.81,0,0,0,0,1
 - 当前顺序轮询是软件近似同步。页面的“节点同步跨度”只统计帧内时间戳跨度。
 
 `wire.js` 负责二进制及分帧，`protocol.js` 保留旧文本解析。修改协议需同时更新 C/JS 和 tests/fixtures 中的互通向量。
+
+## Time alignment module
+
+`js/time-align.js` is a host-side library for aligning the three per-node IMU
+streams to a camera exposure timestamp. It does not change the serial protocol
+or the UI.
+
+It offers two strategies:
+
+- `nearest`: per-node nearest sample after device->host clock mapping (baseline);
+- `slerp`: per-node SLERP between the bracketing samples after clock mapping
+  (recommended).
+
+```js
+import { alignFrames } from "./js/time-align.js";
+
+const { clock, aligned } = alignFrames(imuFrames, cameraFrames, {
+  strategy: "slerp",
+  maxGapMs: 60,
+});
+```
+
+Each aligned frame contains `samples.C0/C4/C7`, `quality`, and `stale`.
+Camera timestamps are host microseconds, preferably the exposure midpoint.
+See [Docs/TIME_ALIGNMENT.md](../Docs/TIME_ALIGNMENT.md) for the full contract,
+clock-fit details, and limitations.
+
+```powershell
+node --test tests/time-align.test.mjs
+```

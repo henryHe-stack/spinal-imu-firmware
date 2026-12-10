@@ -2,6 +2,19 @@
 
 本项目采用四段版本号 `MAJOR.MINOR.PATCH.MICRO`。所有重要变更记录在此文件中。
 
+## [Unreleased]
+
+### Added
+
+- HostApp：新增 `js/time-align.js`，按节点缓冲三路 IMU，并提供 `nearest` 与
+  `affine + SLERP` 两种相机时间对齐策略；配套 Node 单元测试覆盖时钟拟合、
+  三节点顺序读取偏移、陈旧帧和无效样本。
+- 文档：新增 `Docs/TIME_ALIGNMENT.md`，说明时间戳语义、API 契约和当前限制。
+
+### Validation boundary
+
+- 仅主机 Node 单元测试与静态审查；未接入真实相机，未做硬件 FSYNC 验证。
+
 ## [0.1.0.3] - 2026-11-28
 
 - STM32 默认使用 TCA9548A 三节点拓扑和 BNO055 内部振荡器；至少有一个有效节点时发送采样帧，仍保留 C0/C4/C7 固定槽位。增加单颗直连台架配置及独立 UART、I2C 诊断构建。

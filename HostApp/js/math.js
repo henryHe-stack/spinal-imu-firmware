@@ -50,3 +50,42 @@ export function eulerDegreesToQuaternion(roll, pitch, yaw) {
     z: Math.cos(r) * Math.cos(p) * Math.sin(y) - Math.sin(r) * Math.sin(p) * Math.cos(y),
   };
 }
+
+// Unit quaternion used by the time-alignment buffer. A zero-length input has
+// no direction; returning identity keeps callers total instead of NaN.
+export function normalizeQuaternion(q) {
+  const norm = Math.hypot(q.w, q.x, q.y, q.z);
+  if (!Number.isFinite(norm) || norm < 1e-12) return { w: 1, x: 0, y: 0, z: 0 };
+  return { w: q.w / norm, x: q.x / norm, y: q.y / norm, z: q.z / norm };
+}
+
+// Shortest-arc SLERP. q and -q describe the same rotation, so the sign is
+// fixed before interpolation; the near-identical branch avoids division by a
+// vanishing sin(theta).
+export function slerpQuaternion(a, b, t) {
+  const qa = normalizeQuaternion(a);
+  let qb = normalizeQuaternion(b);
+  let dot = qa.w * qb.w + qa.x * qb.x + qa.y * qb.y + qa.z * qb.z;
+  if (dot < 0) {
+    qb = { w: -qb.w, x: -qb.x, y: -qb.y, z: -qb.z };
+    dot = -dot;
+  }
+  if (dot > 0.9995) {
+    return normalizeQuaternion({
+      w: qa.w + t * (qb.w - qa.w),
+      x: qa.x + t * (qb.x - qa.x),
+      y: qa.y + t * (qb.y - qa.y),
+      z: qa.z + t * (qb.z - qa.z),
+    });
+  }
+  const theta = Math.acos(Math.min(1, Math.max(-1, dot)));
+  const sinTheta = Math.sin(theta);
+  const wa = Math.sin((1 - t) * theta) / sinTheta;
+  const wb = Math.sin(t * theta) / sinTheta;
+  return normalizeQuaternion({
+    w: wa * qa.w + wb * qb.w,
+    x: wa * qa.x + wb * qb.x,
+    y: wa * qa.y + wb * qb.y,
+    z: wa * qa.z + wb * qb.z,
+  });
+}
