@@ -15,7 +15,7 @@
 
 import { normalizeQuaternion, slerpQuaternion } from "./math.js";
 
-export const TIME_ALIGN_NODES = ["C0", "C4", "C7"];
+export const TIME_ALIGN_NODES = Object.freeze(["C0", "C4", "C7"]);
 
 const DEFAULT_MAX_GAP_MS = 60;
 const DEFAULT_BIN_SECONDS = 2;
@@ -27,12 +27,11 @@ function normalizePair(pair) {
 
 function quaternionOf(value) {
   if (!value) return null;
-  if (Array.isArray(value) && value.length >= 4) {
-    return { w: value[0], x: value[1], y: value[2], z: value[3] };
-  }
-  if (Number.isFinite(value.w) && Number.isFinite(value.x)
-      && Number.isFinite(value.y) && Number.isFinite(value.z)) return value;
-  return null;
+  const q = Array.isArray(value) ? { w: value[0], x: value[1], y: value[2], z: value[3] } : value;
+  const components = [q.w, q.x, q.y, q.z];
+  if (!components.every(Number.isFinite)) return null;
+  const norm = Math.hypot(...components);
+  return Number.isFinite(norm) && norm >= 1e-12 ? q : null;
 }
 
 function samplesOf(frame) {
@@ -41,34 +40,41 @@ function samplesOf(frame) {
   return [];
 }
 
+function hasSampleTime(sample) {
+  return sample && sample.valid !== false && sample.sampleTimeKnown !== false
+    && Number.isFinite(sample.timestampUs);
+}
+
 function usableSample(sample) {
-  return sample && sample.valid !== false && Number.isFinite(sample.timestampUs)
-    && quaternionOf(sample.q) !== null;
+  return hasSampleTime(sample) && quaternionOf(sample.q) !== null;
 }
 
 // Fit host_us = a * device_us + b. For arrival-time pairs, one minimum-delay
 // pair per bin is used (lower envelope); this rejects the long tail of USB,
 // Bluetooth, and scheduler latency without needing an absolute clock.
 export function fitAffineClock(pairs, options = {}) {
-  const binSeconds = options.binSeconds ?? DEFAULT_BIN_SECONDS;
+  return fitClock(pairs, options, false);
+}
+
+function fitClock(pairs, options, arrival) {
   const normalized = (pairs ?? [])
     .map(normalizePair)
     .filter((pair) => Number.isFinite(pair.deviceUs) && Number.isFinite(pair.hostUs))
     .sort((a, b) => a.deviceUs - b.deviceUs);
   if (!normalized.length) throw new Error("time alignment needs at least one device/host clock pair");
 
-  const bins = new Map();
-  for (const pair of normalized) {
-    const key = Math.floor(pair.deviceUs / 1e6 / Math.max(0.01, binSeconds));
-    const delayUs = pair.hostUs - pair.deviceUs;
-    const previous = bins.get(key);
-    if (!previous || delayUs < previous.delayUs) bins.set(key, { ...pair, delayUs });
-  }
-  let selected = [...bins.values()].sort((a, b) => a.deviceUs - b.deviceUs);
-  if (selected.length < 2) {
-    const offsets = selected.map((pair) => pair.hostUs - pair.deviceUs).sort((x, y) => x - y);
-    const b = offsets[Math.floor(offsets.length / 2)] ?? 0;
-    return makeClock(1, b, 0, selected.length);
+  let selected = normalized;
+  if (arrival) {
+    const binSeconds = options.binSeconds ?? DEFAULT_BIN_SECONDS;
+    if (!Number.isFinite(binSeconds) || binSeconds <= 0) throw new Error("binSeconds must be positive");
+    const bins = new Map();
+    for (const pair of normalized) {
+      const key = Math.floor(pair.deviceUs / 1e6 / binSeconds);
+      const delayUs = pair.hostUs - pair.deviceUs;
+      const previous = bins.get(key);
+      if (!previous || delayUs < previous.delayUs) bins.set(key, { ...pair, delayUs });
+    }
+    selected = [...bins.values()];
   }
 
   const meanX = selected.reduce((sum, pair) => sum + pair.deviceUs, 0) / selected.length;
@@ -80,12 +86,9 @@ export function fitAffineClock(pairs, options = {}) {
     covariance += dx * (pair.hostUs - meanY);
     variance += dx * dx;
   }
-  let a = variance > 0 ? covariance / variance : 1;
+  const a = variance > 0 ? covariance / variance : 1;
   if (!Number.isFinite(a) || a < 0.9 || a > 1.1) {
-    a = 1;
-    const offsets = selected.map((pair) => pair.hostUs - pair.deviceUs).sort((x, y) => x - y);
-    const b = offsets[Math.floor(offsets.length / 2)];
-    return makeClock(a, b, 0, selected.length);
+    throw new Error("clock scale out of range; check time units and session");
   }
   const b = meanY - a * meanX;
   let squared = 0;
@@ -111,10 +114,11 @@ function makeClock(a, b, rmsUs, count) {
 // the captured host microseconds instead.
 export function clockPairsFromFrames(frames) {
   const pairs = [];
+  let epoch;
   for (const frame of frames ?? []) {
+    epoch = checkEpoch(epoch, frame);
     const samples = samplesOf(frame);
-    const reference = samples.find((sample) => sample.node === "C4" && usableSample(sample))
-      ?? samples.find((sample) => usableSample(sample));
+    const reference = samples.find((sample) => sample?.node === "C4" && usableSample(sample));
     const hostUs = Number.isFinite(frame.receivedAtUs)
       ? frame.receivedAtUs
       : (Number.isFinite(frame.receivedAt) ? frame.receivedAt * 1000 : NaN);
@@ -125,7 +129,15 @@ export function clockPairsFromFrames(frames) {
 }
 
 export function fitClockFromFrames(frames, options = {}) {
-  return fitAffineClock(clockPairsFromFrames(frames), options);
+  return fitClock(clockPairsFromFrames(frames), options, true);
+}
+
+function checkEpoch(current, frame) {
+  const epoch = frame?.sourceEpoch;
+  if (current != null && epoch != null && current !== epoch) {
+    throw new Error("time alignment requires one device session");
+  }
+  return epoch ?? current;
 }
 
 class NodeBuffer {
@@ -137,7 +149,7 @@ class NodeBuffer {
 
   push(sample, clock) {
     const q = quaternionOf(sample?.q);
-    if (!usableSample(sample) || !q) return false;
+    if (!hasSampleTime(sample) || !q) return false;
     const hostUs = clock.toHost(sample.timestampUs);
     if (!Number.isFinite(hostUs)) return false;
     // Samples must arrive in order; a duplicate/backward timestamp is ignored
@@ -167,11 +179,11 @@ class NodeBuffer {
     return this.result(low, tHostUs, "nearest");
   }
 
-  interp(tHostUs) {
+  interp(tHostUs, maxGapMs) {
     if (!this.times.length) return null;
-    if (tHostUs <= this.times[0]) return this.result(0, tHostUs, "edge");
+    if (tHostUs <= this.times[0]) return this.result(0, tHostUs, tHostUs === this.times[0] ? "exact" : "edge");
     const last = this.times.length - 1;
-    if (tHostUs >= this.times[last]) return this.result(last, tHostUs, "edge");
+    if (tHostUs >= this.times[last]) return this.result(last, tHostUs, tHostUs === this.times[last] ? "exact" : "edge");
     let low = 0;
     let high = last;
     while (low < high) {
@@ -181,6 +193,8 @@ class NodeBuffer {
     }
     const t0 = this.times[low - 1];
     const t1 = this.times[low];
+    if (tHostUs === t1) return this.result(low, tHostUs, "exact");
+    if (t1 - t0 > maxGapMs * 1000) return null;
     const u = (tHostUs - t0) / (t1 - t0);
     return {
       q: slerpQuaternion(this.quaternions[low - 1], this.quaternions[low], u),
@@ -204,19 +218,23 @@ class NodeBuffer {
 
 export class TimeAligner {
   constructor({ clock, strategy = "slerp", maxGapMs = DEFAULT_MAX_GAP_MS, maxSamples = 512 } = {}) {
-    if (!clock?.toHost) throw new Error("TimeAligner requires a clock with toHost(deviceUs)");
+    if (typeof clock?.toHost !== "function") throw new Error("TimeAligner requires a clock with toHost(deviceUs)");
     if (strategy !== "nearest" && strategy !== "slerp") {
       throw new Error(`unknown time alignment strategy: ${strategy}`);
     }
     this.clock = clock;
     this.strategy = strategy;
-    this.maxGapMs = Math.max(1, maxGapMs);
+    if (!Number.isFinite(maxGapMs) || maxGapMs <= 0) throw new Error("maxGapMs must be positive");
+    if (!Number.isSafeInteger(maxSamples) || maxSamples < 2) throw new Error("maxSamples must be an integer >= 2");
+    this.maxGapMs = maxGapMs;
     this.buffers = Object.fromEntries(TIME_ALIGN_NODES.map((node) => [node, new NodeBuffer(maxSamples)]));
   }
 
   pushFrame(frame) {
+    this.sourceEpoch = checkEpoch(this.sourceEpoch, frame);
     let accepted = 0;
     for (const sample of samplesOf(frame)) {
+      if (!TIME_ALIGN_NODES.includes(sample?.node)) continue;
       const buffer = this.buffers[sample.node];
       if (buffer && buffer.push(sample, this.clock)) accepted += 1;
     }
@@ -233,7 +251,7 @@ export class TimeAligner {
     let valid = true;
     for (const node of TIME_ALIGN_NODES) {
       const buffer = this.buffers[node];
-      const read = this.strategy === "nearest" ? buffer.nearest(tHostUs) : buffer.interp(tHostUs);
+      const read = this.strategy === "nearest" ? buffer.nearest(tHostUs) : buffer.interp(tHostUs, this.maxGapMs);
       if (!read) {
         valid = false;
         samples[node] = null;
@@ -262,6 +280,7 @@ export class TimeAligner {
   }
 
   reset() {
+    this.sourceEpoch = undefined;
     for (const buffer of Object.values(this.buffers)) {
       buffer.times.length = 0;
       buffer.quaternions.length = 0;
@@ -273,9 +292,12 @@ export class TimeAligner {
 // microseconds (exposure midpoint when available). IMU frames may be the
 // HostApp snapshot object or a plain samples array with receivedAt[Us].
 export function alignFrames(imuFrames, cameraFrames, options = {}) {
-  const clock = options.clock ?? fitClockFromFrames(imuFrames, options);
-  const aligner = new TimeAligner({ ...options, clock });
-  for (const frame of imuFrames ?? []) aligner.pushFrame(frame);
+  const frames = imuFrames ?? [];
+  const clock = options.clock ?? fitClockFromFrames(frames, options);
+  // Offline replay must retain the whole recording, unlike the live buffer.
+  const maxSamples = Math.max(2, frames.reduce((n, frame) => n + samplesOf(frame).length, 0));
+  const aligner = new TimeAligner({ ...options, clock, maxSamples });
+  for (const frame of frames) aligner.pushFrame(frame);
   const aligned = (cameraFrames ?? []).map((frame) => aligner.align(frame));
   return { clock, aligned };
 }

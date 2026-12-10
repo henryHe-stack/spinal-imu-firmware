@@ -47,7 +47,7 @@ test("affine clock fit recovers a known scale and offset", () => {
     const deviceUs = 1_000_000 + i * 500_000;
     return { deviceUs, hostUs: a * deviceUs + b };
   });
-  const clock = fitAffineClock(pairs, { binSeconds: 1, minPairs: 6 });
+  const clock = fitAffineClock(pairs);
   close(clock.a, a, 1e-9);
   close(clock.b, b, 1e-3);
   close(clock.toHost(pairs[10].deviceUs), pairs[10].hostUs, 1e-3);
@@ -64,7 +64,7 @@ test("arrival lower envelope rejects the high-latency tail", () => {
       receivedAt: t / 1000 + 20 + jitterMs,
     });
   }
-  const clock = fitClockFromFrames(frames, { binSeconds: 2, minPairs: 6 });
+  const clock = fitClockFromFrames(frames, { binSeconds: 2 });
   assert.ok(clock.count >= 6);
   close(clock.toHost(30_000_000) - (30_000_000 + 20_000), 0, 3000);
 });
@@ -137,4 +137,49 @@ test("clock pairs and batch helper accept HostApp snapshot objects", () => {
   const { aligned } = alignFrames(snapshotFrames, cameraFrames(500_000), { strategy: "slerp" });
   assert.ok(aligned.length >= 14 && aligned.length <= 16);
   assert.ok(aligned.every((frame) => frame.quality >= 0 && frame.quality <= 1));
+});
+
+test("SLERP rejects a long internal gap but keeps an exact sample at its boundary", () => {
+  const aligner = new TimeAligner({ clock: identityClock, maxGapMs: 60 });
+  for (const t of [0, 1_000_000, 1_020_000]) {
+    aligner.pushFrame({ samples: ["C0", "C4", "C7"].map(node => ({ node, timestampUs: t, q: yaw(20) })) });
+  }
+  const gap = aligner.align({ timestampUs: 500_000 });
+  assert.equal(gap.stale, true);
+  assert.equal(gap.quality, 0);
+  assert.equal(gap.samples.C0, null);
+  const exact = aligner.align({ timestampUs: 1_000_000 });
+  assert.equal(exact.stale, false);
+  assert.equal(exact.samples.C0.mode, "exact");
+});
+
+test("offline alignment retains early camera frames beyond the live buffer capacity", () => {
+  const frames = imuFrames(12_000_000);
+  const { aligned } = alignFrames(frames, [{ timestampUs: 20_000 }, { timestampUs: 11_950_000 }],
+    { clock: identityClock });
+  assert.ok(aligned.every(frame => frame.valid && !frame.stale));
+});
+
+test("missing time and malformed quaternions do not become valid poses", () => {
+  const aligner = new TimeAligner({ clock: identityClock });
+  assert.equal(aligner.pushFrame({ samples: [
+    null,
+    { node: "C0", timestampUs: 0, q: [0, 0, 0, 0] },
+    { node: "C4", timestampUs: 0, q: ["1", 0, 0, 0] },
+    { node: "C7", timestampUs: 0, sampleTimeKnown: false, q: yaw(0) },
+  ] }), 0);
+});
+
+test("direct sync fits all pairs even within a single arrival bin", () => {
+  const clock = fitAffineClock([[0, 10_000], [20_000, 30_010], [40_000, 50_020]]);
+  assert.equal(clock.count, 3);
+  close(clock.a, 1.0005, 1e-9);
+  close(clock.b, 10_000, 1e-6);
+});
+
+test("batch alignment rejects mixed device sessions", () => {
+  const frames = imuFrames(60_000);
+  frames[0].sourceEpoch = 1;
+  frames[1].sourceEpoch = 2;
+  assert.throws(() => alignFrames(frames, [], { clock: identityClock }), /session/);
 });

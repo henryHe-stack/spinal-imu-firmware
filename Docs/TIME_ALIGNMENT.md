@@ -8,7 +8,7 @@ It is intentionally small: no firmware or protocol change, no camera driver, no 
 The firmware timestamp is the MCU **read midpoint** of a 51-byte BNO055 I2C
 transaction. It is not the BNO055 fusion sample instant. The three nodes are
 read sequentially (C0 -> C4 -> C7), so one frame contains three different
-sample times:
+read midpoints. The following is an illustrative schedule, not a bench measurement:
 
 ```
 C0 read: 0.0 .. 4.6 ms
@@ -16,7 +16,9 @@ C4 read: 5.0 .. 9.6 ms
 C7 read: 10.0 .. 14.6 ms
 ```
 
-A camera frame is exposed at one instant. The alignment problem is:
+Represent each camera frame by a reference time, preferably its exposure
+midpoint. This does not model per-row exposure in a rolling shutter. The
+alignment problem is:
 
 > given camera exposure time `t_cam` in host time, estimate `q_C0(t_cam)`,
 > `q_C4(t_cam)`, and `q_C7(t_cam)` from the three per-node streams.
@@ -78,16 +80,19 @@ clock.toHost(1234567); // host microseconds
 host_us = a * device_us + b
 ```
 
-For arrival-time pairs, `clockPairsFromFrames` builds one pair per frame from
-the C4 sample and `receivedAt`. `fitAffineClock` keeps the minimum-delay pair
-in each time bin (lower envelope), so USB/Bluetooth/scheduler long tails do not
-drag the offset.
+Direct synchronization pairs are fitted without binning. For arrival-time
+estimation, `clockPairsFromFrames` uses only valid C4 samples and
+`receivedAtUs` or `receivedAt`. `fitClockFromFrames` keeps the lowest
+`hostUs - deviceUs` pair in each time bin (default 2 s) to reduce the
+influence of variable transport delay. If there is only one distinct device
+time after selection, the fit can estimate an offset but not drift (`a = 1`).
 
 **Important:** arrival pairs contain the minimum transport latency. The fitted
 `b` is biased by that latency. This is acceptable for a first software-only
 alignment, but it is exactly why a hardware FSYNC/trigger is the next step.
 FSYNC integrations can pass captured `(mcu_us, host_us)` pairs directly to
-`fitAffineClock` and get an unbiased clock.
+`fitAffineClock` if both timestamps refer to the same physical event. Neither a
+small fit residual nor a high alignment quality proves absolute timing accuracy.
 
 ### Aligner
 
@@ -100,11 +105,14 @@ for (const frame of imuFrames) aligner.pushFrame(frame);
 const aligned = aligner.align({ timestampUs: cameraExposureHostUs });
 // aligned.samples.C0.q, aligned.samples.C4.q, aligned.samples.C7.q
 // aligned.quality: 1 at zero age, 0 when stale
-// aligned.stale: true when a node has no sample or max age > maxGapMs
+// aligned.stale: true when a node is unavailable or max age > maxGapMs
 ```
 
 `TimeAligner` keeps at most `maxSamples` per node (default 512) and ignores
-backward/duplicate timestamps and invalid samples (`valid === false` or `q` null).
+backward/duplicate timestamps, explicitly unknown sample times, and invalid
+quaternions. Use one device session per aligner. If `sourceEpoch` is present,
+a change raises an error; after a device restart create a new aligner and fit
+a new clock. Pass already unwrapped device timestamps from one session.
 
 ### Batch helper
 
@@ -117,9 +125,11 @@ const { clock, aligned } = alignFrames(imuFrames, cameraFrames, {
 });
 ```
 
-`alignFrames` fits the clock from `receivedAt` if `clock` is not supplied, then
-pushes all IMU frames and aligns all camera frames. This is the path used by
-offline CSV/rosbag replay.
+`alignFrames` fits the clock from C4 arrival pairs if `clock` is not supplied.
+It retains all supplied IMU samples for offline alignment; the live
+`maxSamples` limit does not apply. Process large data sets in batches with
+overlapping boundaries or use a streaming aligner. CSV/rosbag parsing is not
+included.
 
 ## Quality
 
@@ -127,9 +137,14 @@ offline CSV/rosbag replay.
 
 - `maxAgeMs`: maximum distance from the camera time to the used sample (0 for
   interpolated frames, >0 at buffer edges);
-- `stale`: `true` if any node is empty or `maxAgeMs > maxGapMs`;
+- `valid`: all three nodes have a result;
+- `stale`: `true` if a node is unavailable or `maxAgeMs > maxGapMs`;
 - `quality`: `0` when stale, otherwise `1 - maxAgeMs / maxGapMs`;
-- per-node `mode`: `slerp`, `nearest`, or `edge`.
+- per-node `mode`: `exact`, `slerp`, `nearest`, or `edge`.
+
+An exact timestamp uses the observed sample. SLERP returns no value for a
+node when its bracketing interval exceeds `maxGapMs`, even if the target is
+close to one endpoint.
 
 `edge` means the camera time was outside the node's buffer and the nearest edge
 sample was held. Callers should treat `stale`/`quality` as a gate, not silently
@@ -141,10 +156,9 @@ The firmware already emits per-node `timestamp_start/mid/end` in v1. This
 module consumes those timestamps and preserves them. It does not reinterpret
 the protocol and does not require a new frame field.
 
-The next hardware step (not in this PR) is FSYNC -> STM32 capture, which adds a
-`sync_tick_us` to the frame and makes the clock fit unbiased. The host-side
-`fitAffineClock` API already accepts those pairs, so the firmware change can be
-reviewed separately.
+A future hardware step is to capture the same timing event on the camera and
+MCU sides and verify how each timestamp relates to exposure. That capture,
+protocol integration and timing characterization are outside this PR.
 
 ## Verification
 
@@ -171,8 +185,8 @@ No hardware or camera data is required.
 - The camera timestamp must already be host time. A driver that publishes
   delivery time instead of exposure time will still be wrong; this module
   cannot recover the exposure instant.
-- No BNO055 internal sample-latency compensation. The nominal 0-10 ms fusion
-  delay remains; FSYNC + DRDY is the hardware fix.
+- No BNO055 internal sample-latency compensation. Common clock events do not
+  by themselves identify when the BNO055 acquired or fused a sample.
 - No skin-slip, magnetic-disturbance, or visual-model compensation.
 - No UI integration in this PR. The module is a library with tests so the
   workstation can adopt it without changing the current visualization.
