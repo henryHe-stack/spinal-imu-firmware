@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MeasurementProfile>
+  <Name>模拟校验 C4</Name>
+  <Registered>true</Registered>
+  <C0>0.5 0.5 -0.5 -0.5</C0>
+  <WorldC0>0.5 0.5 -0.5 -0.5</WorldC0>
+  <C4>0.5 0.5 -0.5 -0.5</C4>
+  <WorldC4>0.5 0.5 -0.5 -0.5</WorldC4>
+  <C7>0.5 0.5 -0.5 -0.5</C7>
+  <WorldC7>0.5 0.5 -0.5 -0.5</WorldC7>
+</MeasurementProfile>

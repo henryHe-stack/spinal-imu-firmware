@@ -83,7 +83,7 @@ typedef struct {
     NeckWireParser parser; NeckWireReceiver receiver; NeckWireMessage session;
     NeckProcessingContext raw_core; NeckProcessingParameters raw_params;
     NeckAcquisitionFrame raw_input;
-    uint64_t event_id,last_c4_us,last_rel_us,last_status_us;
+    uint64_t event_id,last_c4_us,last_status_us;
     double rotations[6][4]; /* sensor->body, then local world->common world */
     uint32_t settings[6], last_zero_command;
     int has_profile,registered,raw_active,raw_had_output;
@@ -163,7 +163,9 @@ static void emit_synthetic(Host *h,const NeckWireMessage *raw_msg,const NeckProc
         if(neck_wire_csv(&synth,row,sizeof(row))) h->callback(NECK_WIRE_RX_DATA,0,h->arrival,row,h->user);
         h->last_c4_us=now;
     }
-    if((sess->capabilities&NECK_WIRE_CAP_RELATIVE) && (!h->raw_had_output || now-h->last_rel_us>=sess->relative_period_us)) {
+    /* Host-solved RAW_FRAME: pass every acquisition to motion detection.
+       The wire output period must not downsample a fast nod to 10 Hz. */
+    if(sess->capabilities&NECK_WIRE_CAP_RELATIVE) {
         NeckWireRelative *r; memset(&synth,0,sizeof(synth));
         synth.header=raw_msg->header; synth.header.type=NECK_WIRE_RELATIVE; r=&synth.body.relative;
         r->input_sequence=q->sequence; r->frame_time_us=q->frame_time_us; r->decision_time_us=q->decision_time_us;
@@ -182,7 +184,6 @@ static void emit_synthetic(Host *h,const NeckWireMessage *raw_msg,const NeckProc
             if(p->valid_mask&NECK_REL_CORRECTED_EULER) w->valid_mask|=2;
         }
         if(neck_wire_csv(&synth,row,sizeof(row))) h->callback(NECK_WIRE_RX_DATA,0,h->arrival,row,h->user);
-        h->last_rel_us=now;
     }
     if((sess->capabilities&NECK_WIRE_CAP_STATUS) && (!h->raw_had_output || now-h->last_status_us>=sess->status_period_us)) {
         NeckWireStatus *s; memset(&synth,0,sizeof(synth));
@@ -260,7 +261,7 @@ static void received(const NeckWireMessage *m,void *user)
                     s->world_frame_id?s->world_frame_id:1u,h->has_profile?(const double (*)[4])h->rotations:kIdentityMounts,
                     m->header.emit_time_us,&h->raw_params)==NECK_OK) {
                     h->raw_active=1; h->raw_had_output=0;
-                    h->last_c4_us=h->last_rel_us=h->last_status_us=0;
+                    h->last_c4_us=h->last_status_us=0;
                     h->last_zero_command=0;
                 }
             }

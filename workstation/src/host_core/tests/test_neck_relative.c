@@ -16,10 +16,11 @@ typedef struct { double v[9]; } Matrix;
 static Matrix matrix_euler(double pitch, double roll, double yaw)
 {
     double cp=cos(pitch*radians),sp=sin(pitch*radians);
-    double cr=cos(roll*radians),sr=sin(roll*radians);
+    double cr=cos(roll*radians),sr=-sin(roll*radians);
     double cy=cos(yaw*radians),sy=sin(yaw*radians);
-    Matrix m={{cy*cp, cy*sp*sr-sy*cr, cy*sp*cr+sy*sr,
-        sy*cp, sy*sp*sr+cy*cr, sy*sp*cr-cy*sr, -sp,cp*sr,cp*cr}};
+    Matrix m={{cy*cp-sy*sr*sp, -sy*cr, cy*sp+sy*sr*cp,
+               sy*cp+cy*sr*sp, cy*cr, sy*sp-cy*sr*cp,
+               -cr*sp, sr, cr*cp}};
     return m;
 }
 static Matrix product(Matrix a, Matrix b)
@@ -273,7 +274,7 @@ static void test_gimbal_lock(void)
     unsigned sign; ++groups;
     for(sign=0;sign<2;++sign) {
         NeckRelativeContext c; NeckRelativeOutput o; NeckOrientationFrame f=frame(0,0);
-        Matrix m=matrix_euler(sign?-90:90,17,29);
+        Matrix m=matrix_euler(17,sign?-90:90,29);
         fresh(&c); matrix_to_quaternion(m,f.nodes[0].sensor_to_world_wxyz); o=process(&c,&f);
         CHECK((o.pairs[0].valid_mask&NECK_REL_RAW_QUAT)!=0);
         CHECK((o.pairs[0].valid_mask&NECK_REL_RAW_EULER)==0);
@@ -284,8 +285,8 @@ static void test_gimbal_lock(void)
         CHECK((o.pairs[0].valid_mask&NECK_REL_RAW_EULER)!=0);
         compare_matrix(quaternion_matrix(o.pairs[0].corrected_wxyz),transpose(m));
         /* The inverse of a GENERAL singular pose need not be singular in
-         * the same Euler chart. Pure Ry(+/-90) has a singular inverse. */
-        fresh(&c); f=frame(0,0); m=matrix_euler(sign?-90:90,0,0);
+         * the same Euler chart. Pure Rx(+/-90) has a singular inverse. */
+        fresh(&c); f=frame(0,0); m=matrix_euler(0,sign?-90:90,0);
         matrix_to_quaternion(m,f.nodes[0].sensor_to_world_wxyz); o=process(&c,&f);
         CHECK(neck_relative_capture_reference(&c,&o,1,NECK_REFERENCE_SIMULATION)==NECK_OK);
         f=frame(1,10000); o=process(&c,&f);

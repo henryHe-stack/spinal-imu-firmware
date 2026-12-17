@@ -1,7 +1,7 @@
-﻿param([string]$CaptureDirectory='')
+﻿param([string]$CaptureDirectory='',[string]$AppDirectory='')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$app=Join-Path $root 'app'
+$app=if($AppDirectory){(Resolve-Path -LiteralPath $AppDirectory).Path}else{Join-Path $root 'app'}
 if(-not $CaptureDirectory){
     $profiles=Get-ChildItem -LiteralPath (Join-Path $root 'src/work') -Filter measurement-profile.xml -File -Recurse -ErrorAction SilentlyContinue
     $record=$profiles | Where-Object { Test-Path -LiteralPath (Join-Path $_.Directory.FullName 'capture.bin') } | Sort-Object FullName | Select-Object -Last 1

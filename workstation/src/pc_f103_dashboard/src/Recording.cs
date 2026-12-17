@@ -73,7 +73,7 @@ namespace NeckF103
             try
             {
                 TaskFiles.TextNew(Path.Combine(DirectoryPath,"metadata.txt"),"NECK_F103_D1_CAPTURE_V1\nstart_utc="+DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture)+
-                    "\nstart_tx="+start.LastTx+"\nstart_emit="+start.LastEmit+"\nmode=RECEIVED_WIRE_RESULTS_NOT_ALGORITHM_RECOMPUTATION\n");
+                    "\nstart_tx="+start.LastTx+"\nstart_emit="+start.LastEmit+"\nmode=RAW_FRAME_HOST_OR_DEVICE_RESULTS\nraw_frame_pair_angles=YZX-left-v2\nresult_only_pairs=ORIGINAL_WIRE_VALUES\n");
                 using(FileStream p=new FileStream(Path.Combine(DirectoryPath,"parser_prefix.bin"),FileMode.CreateNew,FileAccess.Write)) p.Write(start.Prefix,0,start.Prefix.Length);
                 using(FileStream s=new FileStream(Path.Combine(DirectoryPath,"bootstrap_session.bin"),FileMode.CreateNew,FileAccess.Write)) s.Write(start.Session,0,start.Session.Length);
                 using(FileStream raw=new FileStream(Path.Combine(DirectoryPath,"capture.bin"),FileMode.CreateNew,FileAccess.Write,FileShare.Read,65536))
@@ -124,10 +124,13 @@ namespace NeckF103
         public readonly object Sync=new object(); public ViewModel View=new ViewModel(); public NativeBridge Bridge;
         public CaptureRecorder Recorder,LastRecorder;
         public Action<WireMessage,ulong> Accepted;
+        internal readonly PostureAlerts Alerts=new PostureAlerts();
+        internal bool LivePostureAlerts;
         internal MeasurementProfile Profile;
         public Action SegmentReset;
         // Optional in-process 3D display tap. The receiver copies bytes before Feed returns.
         internal Action<byte[],int> DisplayBytes=null;
+        internal Action<WireMessage,WireMessage,bool> DisplayRelative { get; set; }
         public Pipeline() { Reset(); }
         public void Reset() { Reset(false); }
         private void Reset(bool preserveJournal)
@@ -136,6 +139,7 @@ namespace NeckF103
                 if(Bridge!=null) Bridge.Dispose(); Bridge=new NativeBridge(); Bridge.Received=Receive; View=new ViewModel();
                 if(Profile!=null) Bridge.SetProfile(Profile);
                 if(DisplayBytes!=null) DisplayBytes(null,0);
+                Alerts.Reset();
                 foreach(string line in journal) View.Note(line);
                 if(SegmentReset!=null) SegmentReset(); } }
         public ulong AcceptedMessages { get { lock(Sync) return View.Messages; } }
@@ -150,10 +154,39 @@ namespace NeckF103
             ulong priorEvents=View.AlarmEvents,priorOld=View.OldEpochDrops; View.Accept(m,result,boundary);
             int source=View.Session==null?255:View.Session.Registration.Source;
             if(Recorder!=null) Recorder.Message(m,result,boundary,time,source,View.AlarmEvents!=priorEvents,View.OldEpochDrops!=priorOld);
+            if(m.Type==3 && object.ReferenceEquals(View.Relative,m) && DisplayRelative!=null)
+            {
+                var r=m.Relative;
+                var status=View.Status;
+                bool driverReady=LivePostureAlerts && source==1 && Profile!=null && Profile.Registered &&
+                    View.Session.Registration.NodeMask==7 && (View.Session.Registration.Capabilities&64)!=0 &&
+                    Math.Abs((long)r.Pairs[0].Angles[4])<75000 &&
+                    status!=null && status.Status.QuatMask==7 && status.Status.PendingRef==0 && r.Epoch==status.Status.Epoch &&
+                    m.Emit>=status.Emit && m.Emit-status.Emit<=1000000 &&
+                    status.Status.Nodes[0].Reference==r.Reference && status.Status.Nodes[1].Reference==r.Reference &&
+                    status.Status.Nodes[2].Reference==r.Reference &&
+                    r.Reference!=0 && (r.TimeFlags&1)!=0 && (r.Pairs[0].Mask&2)!=0;
+                DisplayRelative(View.Session,m,driverReady);
+            }
+            if(LivePostureAlerts)
+            {
+                if(boundary || (result!=0 && result!=1)) Alerts.Reset();
+                if(View.Status!=null && View.Status.Status.PendingRef!=0)
+                    Alerts.Reset("正在确定中立位，提醒暂停");
+                else if(View.Status!=null && View.Status.Status.QuatMask!=7)
+                    Alerts.Reset("节点数据无效，提醒暂停");
+                else if(m.Type==3 && object.ReferenceEquals(View.Relative,m))
+                {
+                    if ((View.Session.Registration.Capabilities&64)==0) Alerts.Reset("旧版结果帧仅回放，提醒暂停");
+                    else Alerts.Receive(View.Session,m,time,text=>Note("姿态提醒（C0–C7）："+text,time));
+                }
+                else if(View.Relative==null) Alerts.Reset();
+            }
             if((result==0 || result==1) && Accepted!=null) Accepted(m,time);
         }
         public void Feed(byte[] b,int count,ulong t) { lock(Sync) { if(Recorder!=null) Recorder.Raw(b,count,t); Bridge.Feed(b,count,t); if(DisplayBytes!=null) DisplayBytes(b,count); } }
-        public void Gap(ulong t) { lock(Sync) { if(Recorder!=null) Recorder.Gap(t); Bridge.Gap(t); } }
+        public void Gap(ulong t) { lock(Sync) { if(Recorder!=null) Recorder.Gap(t); Bridge.Gap(t); Alerts.Reset("实时数据中断，提醒暂停"); } }
+        internal AlertDisplay AlertState(ulong time) { lock(Sync) return Alerts.Snapshot(time); }
         public void Note(string text,ulong t) { lock(Sync) { View.Note(text); if(Recorder!=null) Recorder.Command(text,t); } }
         public ViewSnapshot Snapshot(ulong time) { lock(Sync) return View.Snapshot(Bridge.Stats(),Bridge.Poll(time)); }
         public CaptureRecorder StartCapture(string root,ulong time)

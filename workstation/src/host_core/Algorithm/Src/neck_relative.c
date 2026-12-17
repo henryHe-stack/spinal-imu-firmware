@@ -44,14 +44,14 @@ static void conjugate(const double q[4], double out[4])
 static uint8_t euler(const double q[4], double min_cos, double out[3])
 {
     double w=q[0],x=q[1],y=q[2],z=q[3];
-    double r00=1.0-2.0*(y*y+z*z), r10=2.0*(x*y+w*z);
+    double r11=1.0-2.0*(x*x+z*z), r01=2.0*(x*y-w*z);
     double r20=2.0*(x*z-w*y), r21=2.0*(y*z+w*x), r22=1.0-2.0*(x*x+y*y);
-    double cosine=hypot(r00,r10);
+    double cosine=hypot(r20,r22);
     /* 接近万向节锁时跳过欧拉角换算，调用方仍可使用四元数和旋转角。 */
     if(cosine<=min_cos) return 0;
-    out[0]=atan2(-r20,cosine)*degrees;
-    out[1]=atan2(r21,r22)*degrees;
-    out[2]=atan2(r10,r00)*degrees;
+    out[0]=atan2(-r20,r22)*degrees;
+    out[1]=atan2(-r21,cosine)*degrees;
+    out[2]=atan2(-r01,r11)*degrees;
     return 1;
 }
 static double rotation_angle(const double q[4])

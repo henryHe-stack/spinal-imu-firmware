@@ -17,8 +17,8 @@ test("S06 uses reference-to-target rotations and retains signed axes", () => {
   near(result.upper.signed.flexion, -15);
   near(result.lower.signed.flexion, -15);
   near(result.base.signed.flexion, 5);
-  const mixed = segmentPose(frame([euler(-8, 11, -17), euler(0, 0, 0), euler(0, 0, 0)]));
-  near(mixed.overall.signed.flexion, 11); near(mixed.overall.signed.lateral, -8); near(mixed.overall.signed.axial, -17);
+  const mixed = segmentPose(frame([multiplyQuaternion(euler(0, 0, -17), multiplyQuaternion(euler(-8, 0, 0), euler(0, 11, 0))), euler(0, 0, 0), euler(0, 0, 0)]));
+  near(mixed.overall.signed.flexion, 11); near(mixed.overall.signed.lateral, 8); near(mixed.overall.signed.axial, -17);
 });
 
 test("S06 applies world transform on the left, inverse mount on the right and neutral last", () => {
@@ -34,16 +34,38 @@ test("S06 applies world transform on the left, inverse mount on the right and ne
   assert.throws(() => parseRegistration({ C0: { ...identity, sensorToBody: [0, 0, 0, 0] } }), /C0/);
 });
 
-test("S06 suppresses invalid data, skew, and singular Euler components without inventing angles", () => {
-  const q = euler(0, 0, 0), poses = [euler(0, 90, 0), q, q];
+test("S06 suppresses invalid data and singular Euler components without inventing angles", () => {
+  const q = euler(0, 0, 0), poses = [euler(90, 0, 0), q, q];
   const result = segmentPose(frame(poses));
   assert.equal(result.overall.signed, null); assert.ok(result.overall.q);
   const single = frame([q, null, null]);
   assert.equal(captureSegmentReference(single, null), null);
   assert.equal(segmentPose(single).overall.q, undefined);
   const late = frame(poses, [0, 9000, 10001]);
-  assert.equal(segmentPose(late).overall.q, undefined);
+  assert.ok(segmentPose(late).overall.q);
   assert.ok(segmentPose(late).upper.q);
   late.samples.C0.quaternionNorm = 0.98;
   assert.equal(segmentPose(late).upper.q, undefined);
+});
+
+test("arbitrary node timestamp separation permits all relative angles and neutral capture", () => {
+  for (const span of [10_001, 13_000, 30_001, 100_000, 2_000_000]) {
+    const snapshot = frame([euler(5, 20, 30), euler(2, 10, 15), euler(0, 0, 0)], [0, span / 2, span]);
+    const reference = captureSegmentReference(snapshot, null, { preset: "identity" });
+    assert.ok(reference, `neutral rejected node span ${span} us`);
+    for (const pair of Object.values(segmentPose(snapshot, null, reference, { preset: "identity" }))) {
+      assert.ok(pair.q);
+      assert.equal(pair.reason, "");
+      for (const angle of Object.values(pair.signed)) near(angle, 0);
+    }
+  }
+});
+
+test("invalid device timestamps still reject neutral without a cross-node time limit", () => {
+  const q = euler(0, 0, 0);
+  for (const patch of [{ timestampUs: NaN }, { sampleTimeKnown: false }, { timestampUs: 200_000 }]) {
+    const snapshot = frame([q, q, q]);
+    Object.assign(snapshot.samples.C0, patch);
+    assert.equal(captureSegmentReference(snapshot), null);
+  }
 });

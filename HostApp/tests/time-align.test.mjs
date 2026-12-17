@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eulerDegreesToQuaternion, quaternionAngleDegrees, slerpQuaternion } from "../js/math.js";
+import { eulerDegreesToQuaternion, normalizeQuaternion, quaternionAngleDegrees, slerpQuaternion } from "../js/math.js";
 import {
   alignFrames, clockPairsFromFrames, fitAffineClock, fitClockFromFrames, TimeAligner,
 } from "../js/time-align.js";
@@ -38,6 +38,11 @@ test("SLERP picks the shortest arc even when the input quaternion is negated", (
   const target = yaw(10);
   const result = slerpQuaternion({ w: 1, x: 0, y: 0, z: 0 }, { w: -target.w, x: -target.x, y: -target.y, z: -target.z }, 0.5);
   close(quaternionAngleDegrees(result), 5, 1e-6);
+});
+
+test("the shared quaternion normalizer keeps the upstream near-zero cutoff", () => {
+  assert.deepEqual(normalizeQuaternion({ w: 0, x: 1e-13, y: 0, z: 0 }), { w: 1, x: 0, y: 0, z: 0 });
+  assert.deepEqual(normalizeQuaternion({ w: 0, x: 2, y: 0, z: 0 }), { w: 0, x: 1, y: 0, z: 0 });
 });
 
 test("affine clock fit recovers a known scale and offset", () => {

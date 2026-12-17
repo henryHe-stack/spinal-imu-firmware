@@ -1,11 +1,11 @@
-import { multiplyQuaternion, relativeQuaternion } from "./math.js";
+import { applyAngleSigns, inverseQuaternion, mountQuaternion, multiplyQuaternion, quaternionToAnatomicalDegrees, relativeQuaternion } from "./math.js";
 import { NODE_IDS } from "./protocol.js";
 
 // Browser port of workstation/src/host_core/Algorithm/Src/neck_relative.c (S06).
 // Inputs are Hamilton active wxyz, q: sensor -> local fusion world.
 export const SEGMENTS = Object.freeze({ overall: ["C7", "C0"], upper: ["C4", "C0"], lower: ["C7", "C4"], base: [null, "C7"] });
 const unit = { w: 1, x: 0, y: 0, z: 0 };
-const radToDeg = 180 / Math.PI;
+export const ANGLE_VERSION = 'YZX-left-v2';
 const components = ["w", "x", "y", "z"];
 
 function normalized(q, tolerance = 0.001) {
@@ -26,21 +26,15 @@ export function parseRegistration(input) {
   }));
 }
 
-function angles(q) {
-  const { w, x, y, z } = q;
-  const r00 = 1 - 2 * (y * y + z * z), r10 = 2 * (x * y + w * z);
-  const cosine = Math.hypot(r00, r10);
-  if (cosine <= 1e-6) return null;
-  return {
-    flexion: Math.atan2(2 * (w * y - x * z), cosine) * radToDeg,
-    lateral: Math.atan2(2 * (y * z + w * x), 1 - 2 * (x * x + y * y)) * radToDeg,
-    axial: Math.atan2(r10, r00) * radToDeg,
-  };
+// Body (+X forward, +Y left, +Z up) to scene (+X left, +Y up, +Z forward).
+export function bodyAngles({ w, x, y, z }) {
+  return quaternionToAnatomicalDegrees({ w, x: y, y: z, z: x }, false);
 }
 
-export function segmentPose(snapshot, registration = null, neutral = null) {
+export function segmentPose(snapshot, registration = null, neutral = null, mounting = null) {
   const keys = Object.keys(SEGMENTS);
   const poses = {}, faults = {};
+  const scenePreview = !registration && mounting;
   for (const node of NODE_IDS) {
     const sample = snapshot?.samples?.[node];
     const q = normalized(sample?.q);
@@ -49,26 +43,50 @@ export function segmentPose(snapshot, registration = null, neutral = null) {
       (!Number.isFinite(sample.quaternionNorm) || Math.abs(sample.quaternionNorm - 1) > 0.001))
       faults[node] = "四元数模长异常";
     else if (sample.sampleTimeKnown === false || !Number.isFinite(sample.timestampUs) || !Number.isFinite(snapshot.timestampUs)) faults[node] = "无设备时间";
-    else if (sample.timestampUs > snapshot.timestampUs || snapshot.timestampUs - sample.timestampUs > 30_000) faults[node] = "节点数据过旧";
+    else if (sample.timestampUs > snapshot.timestampUs) faults[node] = "节点时间异常";
+    else if (!scenePreview && snapshot.timestampUs - sample.timestampUs > 30_000) faults[node] = "节点数据过旧";
+    else if (scenePreview) poses[node] = mountQuaternion(q, mounting);
     else {
       const { mount, world } = registration?.[node] ?? { mount: unit, world: unit };
-      poses[node] = normalized(multiplyQuaternion(world, multiplyQuaternion(q, { w: mount.w, x: -mount.x, y: -mount.y, z: -mount.z })));
+      poses[node] = normalized(multiplyQuaternion(world, multiplyQuaternion(q, inverseQuaternion(mount))));
     }
   }
   return Object.fromEntries(keys.map((key) => {
     const [ref, target] = SEGMENTS[key];
     const fault = faults[target] || (ref && faults[ref]);
     if (fault) return [key, { reason: fault }];
-    if (ref && Math.abs(snapshot.samples[ref].timestampUs - snapshot.samples[target].timestampUs) > 10_000)
-      return [key, { reason: "节点时间差超限" }];
+    // Unregistered scene previews still show angles; registered measurements
+    // use the upstream frame-age gate above.
     const raw = ref ? normalized(relativeQuaternion(poses[ref], poses[target])) : poses[target];
     const q = neutral?.[key] ? normalized(relativeQuaternion(neutral[key], raw)) : raw;
-    const signed = angles(q);
-    return [key, { raw, q, signed, reason: signed ? "" : "欧拉角奇异" }];
+    const components = scenePreview ? quaternionToAnatomicalDegrees(q, false) : bodyAngles(q);
+    const signed = components ? applyAngleSigns(components, mounting) : null;
+    const nearSingular = !!signed && Math.abs(signed.lateral) >= 75 - 1e-9;
+    return [key, { raw, q, signed, nearSingular, reason: !signed ? "欧拉角奇异" : nearSingular ? "接近侧屈奇异位" : "" }];
   }));
 }
 
-export function captureSegmentReference(snapshot, registration) {
-  const pairs = Object.entries(segmentPose(snapshot, registration));
+export function captureSegmentReference(snapshot, registration, mounting = null) {
+  const pairs = Object.entries(segmentPose(snapshot, registration, null, mounting));
   return pairs.every(([, pair]) => pair.raw) ? Object.fromEntries(pairs.map(([id, pair]) => [id, pair.raw])) : null;
+}
+
+export function qualityFlags(snapshot, signed, reference, registered) {
+  if (!snapshot) return ["INCOMPLETE"];
+  const flags = [];
+  const samples = NODE_IDS.flatMap(id => [snapshot.samples[id], reference?.samples?.[id]].filter(Boolean));
+  if (samples.some(s => s.node !== "C4" && s.calibration === 0)) flags.push("ENDPOINT_SYS0");
+  if (samples.some(s => s.node === "C4" && s.calibration === 0)) flags.push("C4_SYS0");
+  if (samples.some(s => s.calibration === 1 || s.calibration === 2)) flags.push("SYS_PARTIAL");
+  if (samples.some(s => s.flags & 8)) flags.push("CAL_SUBITEM");
+  if (samples.some(s => s.systemError || s.valid === false)) flags.push("NODE_ERROR");
+  if (!signed || ![signed.flexion, signed.lateral, signed.axial].every(Number.isFinite)) flags.push("NO_ANGLES");
+  else {
+    if (Math.abs(signed.lateral) >= 75 - 1e-9) flags.push("NEW_NEAR_LOCK");
+    if (Math.abs(signed.flexion) >= 75 - 1e-9) flags.push("EXTREME_FLEX");
+  }
+  if (!snapshot.simulated && !snapshot.nativeFrame && !registered) flags.push("NO_REGISTRATION");
+  if (!reference && !snapshot.nativeFrame) flags.push("NO_ZERO");
+  if (snapshot.nativeFrame) flags.push(snapshot.nativeCorrected ? "D0_ZERO" : "D0_NO_ZERO");
+  return flags;
 }

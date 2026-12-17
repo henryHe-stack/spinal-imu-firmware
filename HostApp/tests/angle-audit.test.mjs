@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { captureSegmentReference, parseRegistration, segmentPose } from "../js/neck-relative.js";
+import { captureSegmentReference, parseRegistration, qualityFlags, segmentPose } from "../js/neck-relative.js";
 import { quaternionAngleDegrees } from "../js/math.js";
 import { frameSignals } from "../js/signals.js";
-import { DrivingMonitor } from "../js/driving-posture.js";
+import { cameraNeutral, DrivingMonitor } from "../js/driving-posture.js";
 
 const nodes = ["C0", "C4", "C7"];
 const rad = Math.PI / 180;
@@ -50,19 +50,57 @@ test("signed and total angles match an independent matrix reference for 1,000 mo
     // q and -q encode the same rotation.
     if (trial%2) for (const key of ["w","x","y","z"]) measured.samples.C0.q[key] *= -1;
     const segments = segmentPose(measured,registration,refQ);
-    const totals = frameSignals(measured,{},segments).relative;
+    const totals = frameSignals(measured,{},undefined,{segments}).relative;
     for(const [name,key,from,to] of [["overall","C0C7",2,0],["upper","C0C4",1,0],["lower","C4C7",2,1]]) {
       const expected = product(T(product(T(ref[from]),ref[to])),T(body[from]),body[to]);
       const [roll,pitch,yaw] = [
-        Math.atan2(expected[2][1],expected[2][2]), Math.asin(expected[2][0] * -1),
-        Math.atan2(expected[1][0],expected[0][0])
+        -Math.asin(expected[2][1]), Math.atan2(-expected[2][0],expected[2][2]),
+        Math.atan2(-expected[0][1],expected[1][1])
       ].map(v=>v/rad);
       const got = segments[name].signed;
       near(got.lateral,roll); near(got.flexion,pitch); near(got.axial,yaw);
       const trace = expected[0][0]+expected[1][1]+expected[2][2];
-      near(totals[key],Math.acos(Math.max(-1,Math.min(1,(trace-1)/2)))/rad);
+      near(totals[key].total,Math.acos(Math.max(-1,Math.min(1,(trace-1)/2)))/rad);
     }
   }
+});
+
+test("extension crosses 90 degrees without lateral or axial jumps", () => {
+  const id = quaternion(matrix(0,0,0));
+  for (const pitch of [-93, -90.01, -90, -89.99, -85, 89, 90, 91]) {
+    const q = quaternion(product(matrix(0,0,16), matrix(-8,0,0), matrix(0,pitch,0)));
+    const { signed, nearSingular } = segmentPose(snapshot([q,id,id])).overall;
+    near(signed.flexion, pitch); near(signed.lateral, 8); near(signed.axial, 16);
+    assert.equal(nearSingular, false);
+  }
+});
+
+test("calibration warnings distinguish SYS=0 from subitems and stop lateral alerts near lock", () => {
+  const id = quaternion(matrix(0,0,0));
+  const ref = snapshot([id,id,id]);
+  const frame = snapshot([quaternion(matrix(-75,0,0)),id,id], 100000);
+  for (const n of nodes) ref.samples[n].node = frame.samples[n].node = n;
+  ref.samples.C7.calibration = 0;
+  frame.samples.C4.flags = 9;
+  const pose = segmentPose(frame).overall;
+  assert.equal(pose.nearSingular, true);
+  assert.deepEqual(qualityFlags(frame, pose.signed, ref, true), ["ENDPOINT_SYS0","CAL_SUBITEM","NEW_NEAR_LOCK"]);
+  frame.samples.C4.flags = 1;
+  const monitor = new DrivingMonitor();
+  assert.equal(monitor.useNeutral(snapshot([id,id,id])), true);
+  assert.equal(monitor.step(frame).status, "数据不足");
+});
+
+test("camera zero averages equivalent signs and rejects a broken or uncalibrated window", () => {
+  const id = quaternion(matrix(0,0,0));
+  const frames = [-0.6,0,0.6].map((p,i) => snapshot([quaternion(matrix(0,p,0)),id,id], i*100000));
+  frames[1].samples.C0.q = {w:-1,x:0,y:0,z:0};
+  near(segmentPose(cameraNeutral(frames)).overall.signed.flexion,0);
+  frames[2].dataGap = true;
+  assert.throws(() => cameraNeutral(frames));
+  frames[2].dataGap = false;
+  frames[1].samples.C7.calibration = 0;
+  assert.throws(() => cameraNeutral(frames));
 });
 
 test("shortest angles keep small rotations, quaternion sign and half turns", () => {

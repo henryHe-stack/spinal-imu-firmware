@@ -37,7 +37,8 @@ static int transmit(Demo *d,int tx_off)
 static int session(Demo *d,uint64_t now,int tx_off)
 {
     NeckWireSession *s; NeckProcessingParameters *p=&d->parameters; stamp(d,NECK_WIRE_SESSION,now); s=&d->message.body.session;
-    s->profile_id=1; s->firmware_id=0xd1000001u; s->world_frame_id=1; s->source=0;
+    /* Distinguish YZX result-only recordings from the original ZYX demo. */
+    s->profile_id=1; s->firmware_id=0xd1000002u; s->world_frame_id=1; s->source=0;
     s->mode=d->single?1:3; s->node_mask=d->single?2:7; s->reference_origin=0;
     s->sample_period_us=(uint32_t)p->pipeline.nominal_period_us; s->quality_timeout_us=(uint32_t)p->quality.no_frame_timeout_us;
     s->cutoff_millihz=(uint32_t)llround(p->pipeline.cutoff_hz*1000); s->continuous_duration_us=p->posture.continuous_duration_us;

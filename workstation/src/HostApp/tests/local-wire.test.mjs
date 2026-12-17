@@ -35,3 +35,17 @@ test("text CSV and NDJSON line delivery survives arbitrary splits",()=>{
     assert.deepEqual(lines,[text]);
   }
 });
+test("simulated raw frames are marked and accepted only by the replay adapter",()=>{
+  const session=packet(1,0);
+  session[44]=0;
+  session.writeUInt16LE(crc16(session.subarray(4,-2)),session.length-2);
+  for(const allowSimulation of [false,true]) {
+    const frames=[],issues=[];
+    const input=new WireInput({allowSimulation,onFrame:f=>frames.push(f),onIssue:m=>issues.push(m),onBoundary(){}});
+    input.push(session);
+    input.push(packet(6,1));
+    assert.equal(frames.length,allowSimulation?1:0);
+    assert.equal(issues.length,allowSimulation?0:1);
+    if(allowSimulation) assert.equal(frames[0].protocol,"D0 模拟 RAW_FRAME");
+  }
+});

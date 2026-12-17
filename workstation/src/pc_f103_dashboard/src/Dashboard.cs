@@ -62,12 +62,13 @@ namespace NeckF103
         public readonly DataEngine Engine; private readonly bool ownsEngine;
         private readonly ComboBox source=new ComboBox(),port=new ComboBox(),basis=new ComboBox(),rate=new ComboBox();
         private readonly ComboBox baud=new ComboBox();
-        private readonly CheckBox script=new CheckBox(),pause=new CheckBox();
+        private readonly CheckBox pause=new CheckBox(),postureSound=new CheckBox();
         private readonly Button start=new Button(),stop=new Button(),record=new Button();
-        private readonly Label banner=new Label(),session=new Label(),alarms=new Label(),link=new Label(),replayInfo=new Label();
+        private readonly Label banner=new Label(),session=new Label(),alarms=new Label(),link=new Label(),replayInfo=new Label(),postureAlert=new Label();
         private readonly TextBox filePath=new TextBox(),recordPath=new TextBox(),journal=new TextBox();
         private readonly TrackBar seek=new TrackBar(); private readonly ListView nodes=new ListView();
-        private readonly TracePanel[] charts=new TracePanel[5]; private readonly Button[] simButtons=new Button[8];
+        private readonly TracePanel[] charts=new TracePanel[5];
+        private ulong heardAlert;
         private readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer(); private string lastJournal=""; private bool updatingSeek;
         public Dashboard(DataEngine engine,bool owns)
         {
@@ -78,20 +79,20 @@ namespace NeckF103
             for(int i=0;i<rows.Length;i++) layout.RowStyles.Add(rows[i]==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,rows[i]));
             Controls.Add(layout);
             banner.Dock=DockStyle.Fill; banner.Font=new Font(Font.FontFamily,14,FontStyle.Bold); banner.TextAlign=ContentAlignment.MiddleLeft;
-            banner.ForeColor=Color.FromArgb(143,86,14); banner.Text="未启动 · 请先选择电脑模拟数据源"; layout.Controls.Add(banner,0,0);
+            banner.ForeColor=Color.FromArgb(143,86,14); banner.Text="未启动 · 请连接样机或打开采集记录"; layout.Controls.Add(banner,0,0);
             FlowLayoutPanel sources=Row(); source.DropDownStyle=ComboBoxStyle.DropDownList; source.Width=210;
-            source.Items.AddRange(new object[] {"SIM 三节点（共享C算法）","SIM 单节点（仅C4）","USB 串口 D0","记录 / BIN 回放","HC-05 蓝牙串口 D0"}); source.SelectedIndex=0;
-            script.Text="SIM演示脚本：归零 + 故障"; script.Checked=true; script.Width=220; script.Padding=new Padding(0,4,0,0);
+            source.Items.AddRange(new object[] {"USB 串口 D0","记录 / BIN 回放","HC-05 蓝牙串口 D0"}); source.SelectedIndex=0;
             start.Text="启动"; stop.Text="停止"; start.Click+=delegate { Try(StartSource); }; stop.Click+=delegate { Try(Engine.Stop); RefreshView(); };
             port.Width=100; port.DropDownStyle=ComboBoxStyle.DropDown; RefreshPorts(); Button refresh=Button("刷新COM",RefreshPorts);
             baud.DropDownStyle=ComboBoxStyle.DropDownList; baud.Width=86; baud.Items.AddRange(new object[]{"115200","230400"}); baud.SelectedIndex=0;
-            sources.Controls.AddRange(new Control[] {source,script,start,stop,port,refresh,
+            sources.Controls.AddRange(new Control[] {source,start,stop,port,refresh,
                 Button("板端控制…",delegate { using(DeviceControlForm form=new DeviceControlForm(Engine)) form.ShowDialog(this); }),
                 baud}); layout.Controls.Add(sources,0,1);
-            FlowLayoutPanel actions=Row(); string[] names={"SIM请求归零","SIM取消归零","SIM停输入","SIM恢复输入","SIM停传输","SIM恢复传输"}; string[] commands={"ZERO","CANCEL","INPUT_OFF","INPUT_ON","TX_OFF","TX_ON"};
-            for(int i=0;i<6;i++) { string command=commands[i]; simButtons[i]=Button(names[i],delegate { Engine.Command(command); }); simButtons[i].Width=105; actions.Controls.Add(simButtons[i]); }
-            simButtons[6]=Button("SIM C4失效",delegate { Engine.Command("FAULT_C4"); }); simButtons[7]=Button("SIM C4恢复",delegate { Engine.Command("RESTORE_C4"); }); actions.Controls.Add(simButtons[6]); actions.Controls.Add(simButtons[7]);
+            FlowLayoutPanel actions=Row();
             record.Text="开始记录"; record.Width=95; record.Click+=delegate { Try(ToggleRecord); }; actions.Controls.Add(record); actions.Controls.Add(Button("PC测量配置",delegate { MeasurementProfile.Edit(Engine,this); })); layout.Controls.Add(actions,0,2);
+            postureSound.Text="提示音"; postureSound.AutoSize=true; postureSound.Margin=new Padding(8,7,4,0);
+            postureAlert.AutoSize=true; postureAlert.Padding=new Padding(0,6,0,0);
+            actions.Controls.AddRange(new Control[]{postureSound,postureAlert});
             FlowLayoutPanel playback=Row(); filePath.Width=325; Button browse=Button("选择回放BIN",BrowseReplay); pause.Text="暂停回放"; pause.Width=85;
             pause.CheckedChanged+=delegate { Engine.PauseReplay(pause.Checked); }; rate.DropDownStyle=ComboBoxStyle.DropDownList; rate.Items.AddRange(new object[]{"1×","2×","4×"}); rate.SelectedIndex=0; rate.Width=50;
             rate.SelectedIndexChanged+=delegate { Engine.Speed(rate.SelectedIndex==0?1:rate.SelectedIndex==1?2:4); };
@@ -124,17 +125,16 @@ namespace NeckF103
         private void BrowseReplay()
         {
             using(OpenFileDialog dialog=new OpenFileDialog {Title="选择自己的capture.bin，或示例数据中的演示BIN",Filter="D0二进制 (*.bin)|*.bin",InitialDirectory=Path.Combine(Engine.TaskRoot,"data","示例数据")})
-            { if(dialog.ShowDialog(this)==DialogResult.OK) { filePath.Text=dialog.FileName; source.SelectedIndex=3; } }
+            { if(dialog.ShowDialog(this)==DialogResult.OK) { filePath.Text=dialog.FileName; source.SelectedIndex=1; } }
         }
         internal void ConnectDevice(string name,int speed)
         {
-            Engine.StartSerial(name,speed); source.SelectedIndex=2; port.Text=name;
+            Engine.StartSerial(name,speed); source.SelectedIndex=0; port.Text=name;
             baud.SelectedItem=speed.ToString(); RefreshView();
         }
         private void StartSource()
         {
-            if(source.SelectedIndex<2) Engine.StartSimulation(source.SelectedIndex==1,script.Checked);
-            else if(source.SelectedIndex==2 || source.SelectedIndex==4) { Engine.StartSerial(port.Text.Trim(),int.Parse(baud.Text),source.SelectedIndex==4); }
+            if(source.SelectedIndex==0 || source.SelectedIndex==2) { Engine.StartSerial(port.Text.Trim(),int.Parse(baud.Text),source.SelectedIndex==2); }
             else { if(filePath.Text.Length==0) throw new IOException("请先选择回放BIN"); Engine.StartReplay(filePath.Text); pause.Checked=false; rate.SelectedIndex=0; }
             RefreshView();
         }
@@ -143,7 +143,16 @@ namespace NeckF103
         public static string Level(int value) { return value==1?"正常":value==2?"警告":value==3?"危险":value==4?"后伸类别":"UNKNOWN"; }
         private static string Zero(int value) { string[] names={"未归零","采集中","等预热","已提交","输入失败","方向不明确","已取消","已超时"}; return value>=0 && value<names.Length?names[value]:value.ToString(); }
         private static string Timer(ulong value) { return (value*1e-6).ToString("F1",CultureInfo.InvariantCulture); }
-        public void RefreshView() { Render(Engine.Pipe.Snapshot(Engine.Now),Engine.Active); }
+        public void RefreshView()
+        {
+            Render(Engine.Pipe.Snapshot(Engine.Now),Engine.Active);
+            var alert=Engine.Pipe.AlertState(Engine.Now);
+            bool live=Engine.Active && Engine.Kind=="SERIAL";
+            postureAlert.Text="姿态提醒（C0–C7）："+(live?alert.Text:Engine.Kind=="REPLAY"?"回放不触发":"等待连接真实串口并归零");
+            postureAlert.ForeColor=!live || alert.Level==0?Color.FromArgb(40,92,142):alert.Level==2?Color.Firebrick:Color.SaddleBrown;
+            if(live && alert.Level>0 && alert.Events!=heardAlert && postureSound.Checked) System.Media.SystemSounds.Exclamation.Play();
+            heardAlert=alert.Events;
+        }
         public void Render(ViewSnapshot s,bool active)
         {
             bool registered=s.Session!=null,linkFresh=active && registered && (s.HostFlags&1)==0;
@@ -157,10 +166,10 @@ namespace NeckF103
             for(int i=0;i<5;i++) { charts[i].Samples=s.Plots[i]; charts[i].EndTime=s.Time; charts[i].Current=i==0?c4Fresh:relativeFresh; charts[i].StartIndex=i==0?0:basis.SelectedIndex==1?3:0; }
             C4Data c=s.C4==null?null:s.C4.C4;
             charts[0].Detail=c==null?"等待C4结果": "零位="+Zero(c.Zero)+"  ref="+c.Reference+"  epoch="+c.Epoch+"  mask=0x"+c.Mask.ToString("X2")+(!c4Fresh?" · 历史 / 陈旧":"");
-            for(int i=1;i<5;i++) { PairData p=s.Relative==null?null:s.Relative.Relative.Pairs[i-1]; charts[i].Detail=registration!=null && registration.Mode==1?"单C4模式：未提供相对姿态":p==null?"等待相对结果": "ref="+s.Relative.Relative.Reference+"  有效="+p.Mask+"  flags=0x"+p.Flags.ToString("X")+(!relativeFresh?" · 历史 / 陈旧":" · 未设置相对报警"); charts[i].Invalidate(); } charts[0].Invalidate();
+            for(int i=1;i<5;i++) { PairData p=s.Relative==null?null:s.Relative.Relative.Pairs[i-1]; charts[i].Detail=registration!=null && registration.Mode==1?"单C4模式：未提供相对姿态":p==null?"等待相对结果": "ref="+s.Relative.Relative.Reference+"  有效="+p.Mask+"  flags=0x"+p.Flags.ToString("X")+(!relativeFresh?" · 历史 / 陈旧":""); charts[i].Invalidate(); } charts[0].Invalidate();
             if(c4Fresh && c!=null && c.Axes[0].Valid!=0 && c.Axes[1].Valid!=0)
             {
-                AxisData f=c.Axes[0],l=c.Axes[1]; alarms.Text="前屈："+Level(f.Instant)+" / 持续 "+Level(f.Alarm)+"  警/危 "+Timer(f.WarningUs)+"/"+Timer(f.DangerUs)+"s\n侧倾："+Level(l.Instant)+" / 持续 "+Level(l.Alarm)+"  警/危 "+Timer(l.WarningUs)+"/"+Timer(l.DangerUs)+"s";
+                AxisData f=c.Axes[0],l=c.Axes[1]; alarms.Text="C4 诊断 · 前屈："+Level(f.Instant)+" / 持续 "+Level(f.Alarm)+"  警/危 "+Timer(f.WarningUs)+"/"+Timer(f.DangerUs)+"s\n侧倾："+Level(l.Instant)+" / 持续 "+Level(l.Alarm)+"  警/危 "+Timer(l.WarningUs)+"/"+Timer(l.DangerUs)+"s";
                 alarms.ForeColor=f.Alarm==3 || l.Alarm==3?Color.Firebrick:f.Alarm==4?Color.Purple:f.Alarm==2 || l.Alarm==2?Color.DarkOrange:Color.FromArgb(30,102,65);
             }
             else { alarms.Text="持续检测：UNKNOWN / 当前输入不可用\n失效解除不表示已恢复正常"; alarms.ForeColor=Color.Gray; }
@@ -173,7 +182,6 @@ namespace NeckF103
             SerialLinkSnapshot serialState=Engine.SerialStatus;
             if(serialState!=null) link.Text+="\n串口连接="+serialState.Connections+" / 尝试="+serialState.Attempts+"  失败="+serialState.Failures+"  断流="+serialState.Silences+"  累计="+serialState.Bytes+" B  接收="+serialState.BytesPerSecond.ToString("F0")+" B/s / "+serialState.MessagesPerSecond.ToString("F1")+"条D0/s";
             string logs=string.Join(Environment.NewLine,s.Events); if(logs!=lastJournal) { journal.Text=logs; journal.SelectionStart=journal.TextLength; journal.ScrollToCaret(); lastJournal=logs; }
-            for(int i=0;i<8;i++) simButtons[i].Enabled=active && Engine.Kind=="SIM";
             record.Text=Engine.Pipe.Recorder==null?"开始记录":"停止记录"; record.Enabled=active && Engine.Kind!="REPLAY" && registered;
             CaptureRecorder r=Engine.Pipe.LastRecorder;
             recordPath.Text=r==null?Path.Combine(Engine.TaskRoot,"data","我的记录"):r.DirectoryPath+"  ["+(r.Error.Length!=0?"失败："+r.Error:r.Completed?"COMPLETE":r.Finished?"已结束":"写入 / 排空中")+"]";

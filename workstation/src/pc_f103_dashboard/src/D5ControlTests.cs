@@ -148,6 +148,11 @@ namespace NeckF103
                     if(scenario==0) profile.WorldC0="0.9238795325 0 0 0.3826834324";
                     string path=Path.Combine(output,MeasurementProfile.Filename);
                     profile.Save(path); p.Profile=MeasurementProfile.Load(path); p.Reset();
+                    int motionFrames=0,readyFrames=0;
+                    p.LivePostureAlerts=true;
+                    p.DisplayRelative=delegate(WireMessage registration,WireMessage msg,bool validForDriving) {
+                        motionFrames++; if(validForDriving) readyFrames++;
+                    };
                     ulong origin=(1UL<<32)-2000000;
                     if(scenario==0) origin=7200000000UL;
                     uint period=scenario==5?10000u:20000u;
@@ -169,6 +174,9 @@ namespace NeckF103
                     bool valid=scenario==0 || scenario==4 || scenario==5;
                     Check((state.C4.C4.Zero==3)==valid,"late join / coarse / uncalibrated / unregistered / wrap: "+scenario);
                     Check((state.Relative.Relative.Reference>0)==valid,"relative reference: "+scenario);
+                    if(valid) Check(motionFrames==4000000u/period && readyFrames>0,
+                        "D0 motion consumes the full raw acquisition cadence after zero: "+scenario+" received="+motionFrames+" ready="+readyFrames);
+                    else Check(readyFrames==0,"invalid or unregistered input cannot arm driver monitor");
                     if(recorded!=null) {
                         p.StopCapture(); Check(recorded.Wait(5000) && recorded.Completed,"registered RAW capture finalized");
                         MeasurementProfile archived=MeasurementProfile.Load(Path.Combine(recorded.DirectoryPath,MeasurementProfile.Filename));

@@ -3,6 +3,7 @@ import { addDriverLean, driverLeanAmount, leanPoint } from "./driver-lean.js";
 import * as THREE from "three";
 import { OrbitControls } from "../vendor/OrbitControls.js";
 import { addGround, createCockpit, createDriver, createVertebra } from "./driver-model.js";
+import { renderScale } from "./canvas-resolution.js";
 
 const NODE_COLORS = { C0: 0x2867c4, C4: 0x11999e, C7: 0x8b69b7 };
 const CERVICAL_ORIGIN = new THREE.Vector3(0, 3.92, -0.07);
@@ -18,7 +19,7 @@ class InteractiveView {
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.08, 100);
     this.camera.position.copy(cameraPosition);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, stencil });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.pixelBudget = stencil ? 4_000_000 : 700_000;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.25;
@@ -47,11 +48,14 @@ class InteractiveView {
     const canvas = this.renderer.domElement;
     // Switching work windows must not resize hidden WebGL views to 1×1 or
     // spend GPU time rendering a model that is currently out of view.
-    if (!canvas.clientWidth || !canvas.clientHeight) { this.lastRenderAt = performance.now(); return; }
     const width = canvas.clientWidth, height = canvas.clientHeight;
-    const ratio = this.renderer.getPixelRatio();
-    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
-      this.renderer.setSize(width, height, false); this.camera.aspect = width / height; this.camera.updateProjectionMatrix();
+    if (!width || !height) { this.lastRenderAt = performance.now(); return; }
+    const ratio = renderScale(width, height, window.devicePixelRatio, this.pixelBudget);
+    if (ratio !== this.renderer.getPixelRatio() || width !== this.viewWidth || height !== this.viewHeight) {
+      // setDrawingBufferSize applies size and ratio together without changing CSS.
+      this.renderer.setDrawingBufferSize(width, height, ratio);
+      this.viewWidth = width; this.viewHeight = height;
+      this.camera.aspect = width / height; this.camera.updateProjectionMatrix();
     }
     const now = performance.now(), deltaSeconds = Math.min((now - this.lastRenderAt) / 1000, 0.1);
     this.lastRenderAt = now;
@@ -81,11 +85,12 @@ export class ImuView extends InteractiveView {
 }
 
 function nodeLabel(name, color) {
-  const canvas = document.createElement("canvas"); canvas.width = 240; canvas.height = 100;
+  const canvas = document.createElement("canvas"); canvas.width = 480; canvas.height = 200;
   const ctx = canvas.getContext("2d");
+  ctx.scale(2, 2);
   ctx.fillStyle = "#ffffff"; ctx.strokeStyle = color; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.roundRect(4, 4, 232, 92, 18); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = color; ctx.font = "600 42px Segoe UI"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(name, 120, 52);
+  ctx.fillStyle = "#18344f"; ctx.font = "700 45px Segoe UI"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(name, 120, 52);
   const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
   const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, depthWrite: false, toneMapped: false }));
   label.scale.set(0.49, 0.205, 1); label.renderOrder = 20;
@@ -186,9 +191,9 @@ export class SpineView extends InteractiveView {
     this.controls.update(); this.controls.saveState();
   }
 
-  update(samples, immediate = false, registration = null, neutral = {}) {
+  update(samples, immediate = false, registration = null, neutral = {}, sceneInput = false) {
     const orientation = (node) => {
-      const q = sceneRotation(samples[node].q, registration?.[node], neutral[node]);
+      const q = sceneInput ? samples[node].q : sceneRotation(samples[node].q, registration?.[node], neutral[node]);
       return new THREE.Quaternion(q.x, q.y, q.z, q.w).normalize();
     };
     const q0 = orientation("C0"), q4 = orientation("C4"), q7 = orientation("C7");
