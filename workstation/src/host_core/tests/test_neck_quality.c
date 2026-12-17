@@ -333,7 +333,8 @@ static void test_downstream_validity_epoch(void)
     CHECK(neck_processing_expire_pose(&old,115000,o.pose.invalidation_epoch)==1);
     o=active_alarm(&c); old=o.pose; f=packet(11,110000,35);
     f.orientation.nodes[2].sensor_to_world_wxyz[0]=cos(90*rad/2);
-    f.orientation.nodes[2].sensor_to_world_wxyz[2]=sin(90*rad/2);
+    f.orientation.nodes[2].sensor_to_world_wxyz[1]=sin(90*rad/2);
+    f.orientation.nodes[2].sensor_to_world_wxyz[2]=0;
     CHECK(neck_processing_process(&c,&f,110000,&o)==NECK_OK);
     CHECK(o.pose.quality.state==NECK_Q_SOFTWARE_READY);
     CHECK(o.relative.pairs[3].valid_mask&NECK_REL_RAW_QUAT);

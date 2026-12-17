@@ -92,61 +92,159 @@ function mergeStaticMeshes(group) {
   }
 }
 
-function makeHand(parent, origin, side, material) {
-  const hand = new THREE.Group(); hand.position.copy(origin); hand.rotation.z = side * -0.3;
-  ellipsoid(hand, V(0, 0, 0), V(0.14, 0.2, 0.075), material);
-  for (let finger = 0; finger < 4; finger += 1) {
-    const x = (finger - 1.5) * 0.065, length = [0.17, 0.215, 0.2, 0.155][finger];
-    limb(hand, V(x, 0.12, 0), V(x, 0.12 + length * 0.7, 0.055), 0.028, 0.023, material);
-    limb(hand, V(x, 0.12 + length * 0.7, 0.055), V(x, 0.13 + length * 0.78, 0.15), 0.023, 0.019, material);
+// Cross sections perpendicular to a curved centre line shape a continuous sleeve or trouser leg.
+function garment(parent, stations, material, crossSectionAxis = V(0,0,1)) {
+  const path = new THREE.CatmullRomCurve3(stations.map(s => s[0]));
+  const vertices = [], indices = [], count = stations.length - 1;
+  const rows = count * 4, cols = 24;
+  const side = crossSectionAxis.clone();
+  let previousTangent = path.getTangent(0).normalize();
+  side.addScaledVector(previousTangent,-side.dot(previousTangent)).normalize();
+  const transport = new THREE.Quaternion();
+  for (let row = 0; row <= rows; row++) {
+    const t = row / rows, centre = path.getPoint(t), tangent = path.getTangent(t).normalize();
+    side.applyQuaternion(transport.setFromUnitVectors(previousTangent,tangent));
+    previousTangent = tangent;
+    const normal = tangent.clone().cross(side);
+    const i = Math.min(count-1, Math.floor(t*count)), blend = t*count-i;
+    const width = THREE.MathUtils.lerp(stations[i][1],stations[i+1][1],blend);
+    const depth = THREE.MathUtils.lerp(stations[i][2],stations[i+1][2],blend);
+    for (let j = 0; j < cols; j++) {
+      const a = 2*Math.PI*j/cols;
+      const point = centre.clone().addScaledVector(side,width*Math.cos(a)).addScaledVector(normal,depth*Math.sin(a));
+      vertices.push(point.x,point.y,point.z);
+      if (row < rows) {
+        const k = row*cols+j, next = row*cols+(j+1)%cols;
+        indices.push(k,next,k+cols,next,next+cols,k+cols);
+      }
+    }
   }
-  limb(hand, V(side * 0.11, -0.04, 0.015), V(side * 0.22, 0.08, 0.13), 0.045, 0.029, material);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));
+  geo.setIndex(indices); geo.computeVertexNormals(); parent.add(new THREE.Mesh(geo,material));
+}
+
+function makeHand(parent, forearm, wrist, side, material) {
+  const hand = new THREE.Group();
+  const point = (x, y, z) => V(side * x, y, z);
+  // The palm rests on the driver's side of the rim. The four fingers
+  // wrap around the outer edge while the thumb grips the inside.
+  // The first skin ring is under the cuff. Use one surface from there
+  // through the narrow wrist and broad palm to avoid overlapping bulges.
+  const forearmAxis = wrist.clone().sub(forearm).normalize();
+  garment(hand, [
+    [wrist.clone().addScaledVector(forearmAxis, -.055), .073, .070],
+    [wrist, .069, .065],
+    [wrist.clone().addScaledVector(forearmAxis, .046), .066, .061],
+    [point(.650, 3.196, 2.228), .078, .082],
+    [point(.674, 3.204, 2.271), .091, .110],
+    [point(.683, 3.205, 2.303), .070, .101],
+    [point(.686, 3.205, 2.320), 0, 0],
+  ], material, V(1,0,0));
+  for (const [height, outer, reach] of [
+    [3.287, .748, .618], [3.234, .750, .605],
+    [3.182, .744, .614], [3.132, .735, .637]
+  ]) {
+    const knuckle = point(outer - .027, height, 2.274);
+    const bend = point(outer, height + .006, 2.375);
+    const wrap = point(outer - .034, height + .009, 2.428);
+    const tip = point(reach, height + .006, 2.407);
+    limb(hand, knuckle, bend, .028, .025, material);
+    limb(hand, bend, wrap, .025, .021, material);
+    limb(hand, wrap, tip, .021, .018, material);
+  }
+  const thumbBase = point(.613, 3.240, 2.272);
+  const thumbJoint = point(.561, 3.316, 2.315);
+  limb(hand, thumbBase, thumbJoint, .042, .030, material);
+  limb(hand, thumbJoint, point(.589, 3.354, 2.355), .030, .023, material);
   parent.add(hand);
 }
 
 function makeHead(material) {
   const group = new THREE.Group();
   const skull = loft([
-    [0.10, 0.10, 0.12, 0.02], [0.16, 0.23, 0.24, 0.06], [0.25, 0.31, 0.30, 0.05],
+    [0.075, 0.13, 0.15, 0.085], [0.12, 0.19, 0.215, 0.09], [0.18, 0.25, 0.26, 0.075], [0.26, 0.31, 0.30, 0.05],
     [0.38, 0.36, 0.34, 0.02], [0.53, 0.38, 0.37, 0], [0.68, 0.36, 0.36, -0.02],
     [0.80, 0.31, 0.31, -0.03], [0.89, 0.23, 0.23, -0.03], [0.94, 0.10, 0.10, -0.03], [0.95, 0, 0, -0.03],
   ], material);
   group.add(skull);
   // Restrained facial landmarks keep the mannequin readable in profile.
-  ellipsoid(group, V(0, 0.43, 0.356), V(0.073, 0.11, 0.13), material);
-  ellipsoid(group, V(0, 0.20, 0.26), V(0.17, 0.09, 0.08), material);
+  group.add(loft([[.36,.044,.035,.355],[.39,.061,.053,.376],[.42,.055,.056,.379],
+    [.47,.037,.039,.357],[.54,.024,.022,.345]], material, 24));
   for (const side of [-1, 1]) ellipsoid(group, V(side * 0.367, 0.43, -0.005), V(0.055, 0.108, 0.075), material);
-  const detail = new THREE.MeshStandardMaterial({ color: 0x8c9eac, roughness: 0.8 });
+  const detail = new THREE.MeshStandardMaterial({ color: 0x433b39, roughness: 0.8 });
+  const sclera = new THREE.MeshStandardMaterial({color:0xe9d8c9,roughness:.65});
   for (const side of [-1, 1]) {
-    ellipsoid(group, V(side * 0.145, 0.55, 0.334), V(0.081, 0.018, 0.012), detail);
-    curveLine(group, [V(side * 0.07, 0.595, 0.331), V(side * 0.14, 0.61, 0.333), V(side * 0.22, 0.594, 0.309)], 0x91a3b1, 0.8, 0.009);
+    ellipsoid(group, V(side*.143,.549,.339),V(.072,.022,.016),sclera);
+    ellipsoid(group, V(side * 0.145, 0.551, 0.353), V(0.021, 0.018, 0.010), detail);
+    curveLine(group, [V(side * 0.07, 0.595, 0.331), V(side * 0.14, 0.61, 0.333), V(side * 0.22, 0.594, 0.309)], 0x594640, 0.8, 0.009);
   }
-  curveLine(group, [V(-0.10, 0.28, 0.317), V(0, 0.272, 0.33), V(0.10, 0.28, 0.317)], 0x91a3b1, 0.8, 0.006);
+  curveLine(group, [V(-0.095, 0.279, 0.338), V(0, 0.271, 0.357), V(0.095, 0.279, 0.338)], 0x594640, 0.8, 0.006);
+  // The cap follows a higher hairline above the brow and drops at the nape.
+  const hair = new THREE.MeshStandardMaterial({ color: 0x302b29, roughness: .94, side: THREE.DoubleSide });
+  const cap = new THREE.PlaneGeometry(1,1,56,22);
+  const pos = cap.attributes.position;
+  const profile = [[.36,.36,.34,.02],[.53,.38,.37,0],[.68,.36,.36,-.02],[.80,.31,.31,-.03],
+    [.89,.23,.23,-.03],[.94,.10,.10,-.03],[.95,0,0,-.03]];
+  for (let row=0; row<=22; row++) {
+    for (let col=0; col<=56; col++) {
+      const a = col/56*Math.PI*2, t=row/22;
+      const hairline = .53 + .15*Math.sin(a) + .014*Math.sin(3*a);
+      const y = THREE.MathUtils.lerp(hairline,.95,t);
+      const k = Math.max(1,profile.findIndex(point=>point[0]>=y-1e-9));
+      const [lo,hi] = [profile[k-1],profile[k]];
+      const u = (y-lo[0])/(hi[0]-lo[0]);
+      const extent = 1.075 + .015*Math.cos(a+2*t);
+      pos.setXYZ(row*57+col, THREE.MathUtils.lerp(lo[1],hi[1],u)*extent*Math.cos(a),
+        y+.018*t, THREE.MathUtils.lerp(lo[3],hi[3],u)+THREE.MathUtils.lerp(lo[2],hi[2],u)*extent*Math.sin(a));
+    }
+  }
+  cap.computeVertexNormals(); group.add(new THREE.Mesh(cap,hair));
+  for (const side of [-1, 1]) {
+    ellipsoid(group, V(side*.38,.445,.005), V(.047,.074,.042), new THREE.MeshStandardMaterial({color:0xab7867, roughness:.85}));
+    curveLine(group, [V(side*.08,.55,.352),V(side*.145,.57,.351),V(side*.20,.55,.322)], 0x59453d, .9, .006);
+  }
   return group;
 }
 
 export function createDriver() {
   const body = new THREE.Group(); body.name = "driver-body";
-  const shell = new THREE.MeshPhysicalMaterial({ color: 0xb4c8d6, roughness: 0.38, metalness: 0.08, clearcoat: 0.28, transparent: true, opacity: 0.28, depthWrite: false });
-  const limbs = new THREE.MeshPhysicalMaterial({ color: 0xb8cad8, roughness: 0.48, clearcoat: 0.22, transparent: true, opacity: 0.68, depthWrite: false });
-  const headMaterial = new THREE.MeshStandardMaterial({ color: 0xc7d3dd, roughness: 0.56, metalness: 0.04 });
+  const shell = new THREE.MeshPhysicalMaterial({ color: 0x225866, roughness: 0.91, metalness: 0, clearcoat: 0, transparent: true, opacity: 0.28, depthWrite: false });
+  const limbs = new THREE.MeshPhysicalMaterial({ color: 0x324b5c, roughness: 0.95, clearcoat: 0, transparent: true, opacity: 0.68, depthWrite: false });
+  const headMaterial = new THREE.MeshStandardMaterial({ color: 0xc69883, roughness: 0.56, metalness: 0.04 });
   const torso = loft([
     [1.62, 0.36, 0.29], [1.80, 0.57, 0.35], [2.02, 0.58, 0.34], [2.24, 0.49, 0.30],
     [2.51, 0.48, 0.29, -0.02], [2.81, 0.57, 0.34, -0.03], [3.12, 0.69, 0.39, -0.02],
-    [3.44, 0.75, 0.38, -0.01], [3.66, 0.78, 0.33], [3.82, 0.70, 0.27],
-    [3.94, 0.48, 0.21], [4.02, 0.22, 0.16],
+    [3.44, 0.75, 0.38, -0.01], [3.66, 0.78, 0.33], [3.81, 0.70, 0.28], [3.87, 0.58, 0.25],
+    [3.925, 0.45, 0.22], [3.98, 0.33, 0.195], [4.04, 0.245, 0.176],
   ], shell);
   body.add(torso);
-  ellipsoid(body, V(0, 1.83, 0.03), V(0.64, 0.42, 0.39), shell);
+  const trim = new THREE.MeshStandardMaterial({color:0x173b42, roughness:.9, transparent:true, opacity:.85});
+  const collar = loft([[3.91,.405,.255],[3.98,.33,.25],[4.065,.256,.234]], trim);
+  body.add(collar);
+  curveLine(body, [V(0,3.96,.20),V(0,3.76,.294),V(0,3.51,.37),V(0,3.32,.37)], 0x96a7a3,.85,.008);
+  ellipsoid(body, V(0,3.71,.314), V(.021,.047,.014), trim);
+  for (const side of [-1,1]) {
+    curveLine(body, [V(side*.26,3.995,.105),V(side*.41,3.88,.183),V(side*.70,3.77,.14)], 0xb8c7bf,.65,.009);
+    curveLine(body, [V(side*.68,3.65,.18),V(side*.60,3.52,.24),V(side*.53,3.36,.26)], 0x6a9998,.75,.007);
+  }
+  ellipsoid(body, V(0, 1.83, 0.03), V(0.64, 0.42, 0.39), limbs);
   for (const side of [-1, 1]) {
-    const shoulder = V(side * 0.76, 3.70, 0), elbow = V(side * 1.01, 2.96, 0.87), wrist = V(side * 0.61, 3.18, 2.13);
-    limb(body, shoulder, elbow, 0.225, 0.165, limbs);
-    limb(body, elbow, wrist, 0.172, 0.10, limbs);
-    makeHand(body, V(side * 0.61, 3.19, 2.20), side, limbs);
-    const hip = V(side * 0.38, 1.70, 0.12), knee = V(side * 0.48, 1.57, 1.75), ankle = V(side * 0.48, 0.36, 1.97);
-    limb(body, hip, knee, 0.29, 0.23, limbs);
-    limb(body, knee, ankle, 0.225, 0.115, limbs);
-    ellipsoid(body, V(side * 0.48, 0.17, 2.16), V(0.17, 0.14, 0.36), limbs);
+    const shoulder = V(side * 0.76, 3.70, 0), elbow = V(side * .98, 2.90, 1.02), wrist = V(side * 0.61, 3.18, 2.13);
+    const along = (a,b,t) => a.clone().lerp(b,t);
+    garment(body, [[V(side*.44,3.61,0),.10,.12],[shoulder,.219,.226],
+      [along(shoulder,elbow,.42),.205,.222],[along(shoulder,elbow,.84),.161,.181],
+      [elbow,.167,.17],[along(elbow,wrist,.22),.164,.169],
+      [along(elbow,wrist,.71),.132,.141],[along(elbow,wrist,.93),.100,.102],
+      [wrist,.086,.090]],shell);
+    makeHand(body, elbow, wrist, side, headMaterial);
+    const hip = V(side*.34,1.73,.02), knee=V(side*.48,1.64,1.59), ankle=V(side*.48,.33,1.97);
+    garment(body, [[hip,.36,.32],[along(hip,knee,.24),.325,.305],[along(hip,knee,.72),.244,.25],
+      [knee,.222,.227],[along(knee,ankle,.24),.197,.211],[along(knee,ankle,.49),.187,.206],
+      [along(knee,ankle,.87),.134,.146],[ankle,.135,.143]],limbs);
+    const shoe = new THREE.MeshStandardMaterial({color:0x293638,roughness:.82});
+    ellipsoid(body,V(side*.48,.198,2.15),V(.165,.143,.34),shoe);
+    ellipsoid(body,V(side*.48,.11,2.17),V(.172,.055,.35),trim);
     curveLine(body, [V(side * 0.18, 3.92, 0.16), V(side * 0.40, 3.85, 0.23), V(side * 0.68, 3.74, 0.20)], 0x6d94af, 0.38, 0.01);
   }
   const head = makeHead(headMaterial); head.name = "driver-head";
@@ -154,8 +252,14 @@ export function createDriver() {
   return {
     body, head,
     setGhost(ghost) {
-      shell.opacity = ghost ? 0.28 : 0.92;
-      limbs.opacity = ghost ? 0.68 : 0.96;
+      shell.opacity = ghost ? 0.28 : 0.98;
+      trim.opacity = ghost ? .40 : .95;
+      limbs.opacity = ghost ? 0.68 : 1;
+      for (const mat of [shell,limbs,trim]) {
+        mat.transparent = ghost;
+        mat.depthWrite = !ghost;
+        mat.needsUpdate = true;
+      }
     },
   };
 }

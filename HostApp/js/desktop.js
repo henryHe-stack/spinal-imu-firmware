@@ -2,6 +2,28 @@ import { TelemetryFramer } from "./wire.js";
 
 export const desktopHost = location.hostname === "spinal-imu.invalid" ? window.chrome?.webview : null;
 
+let cameraRequestId = 0;
+// Success is sent only after the formal pipeline publishes a new committed reference.
+export function requestCameraZero(signal) {
+  return new Promise((resolve, reject) => {
+    if (!desktopHost || signal.aborted) { reject(new Error("桌面测量不可用或校准已取消")); return; }
+    const id = String(++cameraRequestId);
+    const cleanup = () => {
+      clearTimeout(timer); desktopHost.removeEventListener("message", receive); signal.removeEventListener("abort", abort);
+    };
+    const abort = () => { cleanup(); desktopHost.postMessage(`camera-zero-cancel|${id}`); reject(new Error("校准已取消")); };
+    const receive = ({ data }) => {
+      if (typeof data !== "string" || !data.startsWith(`camera-zero-result|${id}|`)) return;
+      const [, , status, ...message] = data.split("|");
+      cleanup();
+      if (status === "ok") resolve(); else reject(new Error(message.join("|") || "正式测量归零失败"));
+    };
+    const timer = setTimeout(() => { cleanup(); desktopHost.postMessage(`camera-zero-cancel|${id}`); reject(new Error("正式测量归零超时")); }, 15000);
+    desktopHost.addEventListener("message", receive); signal.addEventListener("abort", abort, { once: true });
+    desktopHost.postMessage(`camera-zero|${id}`);
+  });
+}
+
 function decodeBytes(base64) {
   return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
 }
@@ -62,8 +84,10 @@ export async function attachMeasurement({ start, end, onBytes, onFrame, onBounda
   desktopHost.addEventListener("message", ({ data }) => {
     if (typeof data !== "string") return;
     if (data.startsWith("measure-start|")) {
-      start(data.slice("measure-start|".length));
+      const kind = data.slice("measure-start|".length);
+      start(kind);
       input = new WireInput({
+        allowSimulation: kind === "REPLAY",
         onLine() {},
         onFrame(frame, note) {
           const missing = frame.invalid.map((node) => ({ node, valid: false, q: null, timestampUs: 0 }));

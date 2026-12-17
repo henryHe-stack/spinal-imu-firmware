@@ -1,38 +1,70 @@
-// Shared signal definitions: charts and numeric readouts must use the same
-// quaternion convention. Raw acceleration/gyro units are not yet frozen in
-// the wire protocol, so the UI deliberately labels them as transmitted values.
-import { applyNeutral, quaternionAngleDegrees, quaternionToEulerDegrees, relativeQuaternion } from "./math.js";
+// Shared signal definitions: pose readouts, charts and timeline all consume
+// the exact same pair-relative SO(3) computation and angle-level sign toggles.
+import {
+  DEFAULT_MOUNTING,
+  nodeDisplayPose,
+  quaternionAngleDegrees,
+} from "./math.js";
+import { segmentPose } from "./neck-relative.js";
 import { NODE_IDS } from "./protocol.js";
 
-export const AXIS_COLORS = ["#2867c4", "#11999e", "#be8149"];
+export const AXIS_COLORS = ["#255fae", "#087468", "#975518"];
+export const ANATOMICAL_AXES = [
+  { key: "flexion", label: "前屈/后仰", shortLabel: "前屈/后仰", subtitle: "前屈+ / 后仰−", color: "#2867c4" },
+  { key: "lateral", label: "侧倾", shortLabel: "侧倾", subtitle: "左倾+ / 右倾−", color: "#11999e" },
+  { key: "axial", label: "旋转", shortLabel: "旋转", subtitle: "左转+ / 右转−", color: "#be8149" },
+];
 export const PAIRS = [
-  { key: "C0C4", from: "C0", to: "C4", label: "C0–C4", color: "#2867c4" },
-  { key: "C4C7", from: "C4", to: "C7", label: "C4–C7", color: "#11999e" },
-  { key: "C0C7", from: "C0", to: "C7", label: "C0–C7", color: "#8b69b7" },
+  { key: "C0C4", segment: "upper", label: "C0–C4", subtitle: "上颈段", color: "#2867c4" },
+  { key: "C4C7", segment: "lower", label: "C4–C7", subtitle: "下颈段", color: "#11999e" },
+  { key: "C0C7", segment: "overall", label: "C0–C7", subtitle: "整体", color: "#8b69b7" },
 ];
 export const SIGNALS = {
-  orientation: { label: "姿态角", unit: "°", axes: ["Roll", "Pitch", "Yaw"], note: "姿态角 / ° · 与模型使用相同中立位" },
+  orientation: {
+    label: "姿态角",
+    unit: "°",
+    axes: ["前屈/后仰", "侧倾", "旋转"],
+    note: "姿态角 / ° · 前屈+ 后仰− · 左倾+ 右倾− · 左转+ 右转−",
+  },
   acceleration: { label: "加速度", unit: "原始值", axes: ["X", "Y", "Z"], note: "加速度 / 传输原始值 · 单位以固件输出约定为准" },
   gyroscope: { label: "角速度", unit: "原始值", axes: ["X", "Y", "Z"], note: "角速度 / 传输原始值 · 单位以固件输出约定为准" },
 };
 
-export function frameSignals(snapshot, neutral = {}) {
-  const nodes = {}, quaternions = {};
+export function signalMetadata(signal, snapshot) {
+  const base = SIGNALS[signal];
+  if (signal === "orientation" || snapshot?.vectorUnits !== "SI") return base;
+  const unit = signal === "acceleration" ? "m/s²" : "°/s";
+  return { ...base, unit, note: `${base.label} / ${unit} · 固件 BNO055 单位换算` };
+}
+
+export function frameSignals(snapshot, neutral = {}, mounting = DEFAULT_MOUNTING, { registration = null, reference = null, segments: resolved = null } = {}) {
+  const nodes = {};
   for (const node of NODE_IDS) {
     const sample = snapshot.samples[node];
-    const q = applyNeutral(sample.q, neutral[node]);
-    quaternions[node] = q;
-    const euler = quaternionToEulerDegrees(q);
+    const { angles } = nodeDisplayPose(sample.q, neutral[node], mounting);
     nodes[node] = {
-      orientation: [euler.roll, euler.pitch, euler.yaw],
+      orientation: [angles.flexion, angles.lateral, angles.axial],
       acceleration: sample.acceleration ?? null,
       gyroscope: sample.gyroscope ?? null,
     };
   }
-  const relative = Object.fromEntries(PAIRS.map(({ key, from, to }) => [key,
-    quaternionAngleDegrees(relativeQuaternion(quaternions[from], quaternions[to])),
-  ]));
-  return { nodes, relative };
+  const segments = resolved ?? segmentPose(snapshot, registration, reference, mounting);
+  if (snapshot.nativeFrame) {
+    const values = snapshot.nativeAngles;
+    const signed = values?.every(Number.isFinite) ? { flexion: values[0], lateral: values[1], axial: values[2] } : null;
+    const nearSingular = !!signed && Math.abs(signed.lateral) >= 75;
+    segments.overall = { signed, nearSingular, reason: !signed ? "无有效 D0 角度" : nearSingular ? "接近侧屈奇异位" : "D0" };
+  }
+  const relative = Object.fromEntries(PAIRS.map(({ key, segment }) => {
+    const { q, signed } = segments[segment];
+    return [key, {
+      flexion: signed?.flexion ?? null,
+      lateral: signed?.lateral ?? null,
+      axial: signed?.axial ?? null,
+      total: q ? quaternionAngleDegrees(q) : null,
+    }];
+  }));
+  return { nodes, relative, segments };
 }
 
 // The device may restart or wrap its timestamp. Keep a monotonic session axis

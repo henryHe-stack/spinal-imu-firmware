@@ -1,7 +1,17 @@
-import { sessionPosition } from "./signals.js";
+import { AXIS_COLORS, nearestFrameIndex, sessionPosition } from "./signals.js";
+import { ALERT_BANDS, ALERT_SETTINGS } from "./posture-alerts.js";
+import { preparePlot } from "./canvas-resolution.js";
+import { DRIVE_LABELS } from "./driver-rules.js";
 
 const MAX_HISTORY_FRAMES = 30_000;
+const PLOT_LEFT = 42, PLOT_RIGHT = 10;
+const alertNames = {
+  forward: "前屈", back: "后仰", right: "右侧倾", left: "左侧倾", nod: "重复点头",
+  ...DRIVE_LABELS,
+};
+const isNod = key => key === "nod" || key === "drive-nod" || key === "drive-dip";
 const formatDeviceTime = (us) => `${(us / 1_000_000).toFixed(3)} s`;
+const formatSigned = (value) => Number.isFinite(value) ? `${value >= 0 ? "+" : ""}${value.toFixed(1)}°` : "—";
 function formatHostTime(ms) {
   const date = new Date(ms), pad = (value, width = 2) => String(value).padStart(width, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`;
@@ -10,12 +20,13 @@ function formatHostTime(ms) {
 // Selected history and incoming acquisition have separate state. Seeking never
 // stops reception. Call onSelect with an immutable, complete three-node frame.
 export class PoseTimeline {
-  constructor({ range, ticks, canvas, current, hostTime, mode, count, playButton, liveButton, previousButton, nextButton, speed, onSelect }) {
-    Object.assign(this, { range, ticks, canvas, current, hostTime, mode, count, playButton, liveButton, previousButton, nextButton, speed, onSelect });
+  constructor({ range, ticks, notices, canvases, current, hostTime, mode, count, playButton, liveButton, previousButton, nextButton, speed, readouts, onSelect, isCurrentSnapshot }) {
+    Object.assign(this, { range, ticks, notices, canvases, current, hostTime, mode, count, playButton, liveButton, previousButton, nextButton, speed, readouts, onSelect, isCurrentSnapshot });
     this.history = []; this.index = 0; this.live = true; this.playing = false; this.playTimer = null;
+    this.alerts = []; this.nativeOnly = false;
     this.nextId = 0; this.tickWrites = 0; this.lastDrawAt = 0;
     this.listeners = new Set();
-    this.angleFor = (snapshot) => snapshot.angleDegrees;
+    this.anglesFor = (snapshot) => snapshot.relativeAngles ?? [snapshot.angleDegrees ?? 0, 0, 0];
     range.addEventListener("input", () => this.seek(Number(range.value)));
     playButton.addEventListener("click", () => this.togglePlayback());
     liveButton.addEventListener("click", () => this.goLive());
@@ -25,20 +36,35 @@ export class PoseTimeline {
       const button = event.target.closest("button[data-id]");
       if (button) this.seek(Math.max(0, this.history.findIndex((item) => item.historyId === Number(button.dataset.id))));
     });
-    canvas.addEventListener("pointerdown", (event) => {
-      const bounds = canvas.getBoundingClientRect();
-      this.seek(Math.round(Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)) * (this.history.length - 1)));
+    notices?.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-time]");
+      if (button) this.seek(nearestFrameIndex(this.history, Number(button.dataset.time)));
     });
-    new ResizeObserver(() => this.draw()).observe(canvas);
+    const resize = new ResizeObserver(() => this.draw());
+    window.addEventListener("resize", () => this.draw());
+    for (const canvas of canvases) {
+      canvas.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        const bounds = canvas.getBoundingClientRect();
+        const fraction = (event.clientX - bounds.left - PLOT_LEFT) / Math.max(1, bounds.width - PLOT_LEFT - PLOT_RIGHT);
+        const start = this.history[0]?.sessionSeconds ?? 0, end = this.history.at(-1)?.sessionSeconds ?? start;
+        this.seek(nearestFrameIndex(this.history, start + Math.max(0, Math.min(1, fraction)) * (end - start)));
+      });
+      resize.observe(canvas);
+    }
   }
 
   reset() {
-    this.stopPlayback(); this.history=[]; this.index=0; this.live=true;
-    this.range.value=this.range.max="0"; this.range.disabled=true;
-    this.count.textContent="0"; this.current.textContent=this.hostTime.textContent="—";
+    this.history = []; this.live = true; this.index = 0;
+    this.alerts = []; this.nativeOnly = false;
+    this.renderAlerts();
+    this.stopPlayback();
+    this.range.value = this.range.max = "0"; this.range.disabled = true;
+    this.count.textContent = "0"; this.current.textContent = this.hostTime.textContent = "—";
     delete this.current.dataset.sequence;
-    for(const b of [this.playButton,this.previousButton,this.nextButton]) b.disabled=true;
-    this.renderTicks(); this.updateMode(); this.draw();
+    this.updateReadouts(null);
+    for (const button of [this.playButton, this.previousButton, this.nextButton]) button.disabled = true;
+    this.renderTicks(); this.draw();
   }
 
   add(snapshot) {
@@ -48,6 +74,10 @@ export class PoseTimeline {
       const removed = this.history.length - MAX_HISTORY_FRAMES;
       this.history.splice(0, removed); expiredSelection = !this.live && this.index < removed;
       this.index = Math.max(0, this.index - removed);
+      if (this.alerts.length && this.alerts[0].time < this.history[0].sessionSeconds) {
+        this.alerts = this.alerts.filter(event => event.time >= this.history[0].sessionSeconds);
+        this.renderAlerts();
+      }
     }
     this.range.max = String(this.history.length - 1); this.range.disabled = false;
     this.count.textContent = this.history.length.toLocaleString();
@@ -60,6 +90,36 @@ export class PoseTimeline {
     // Keep stream-rate parsing independent from chart paint frequency.
     if (performance.now() - this.lastDrawAt > 60) this.draw();
     this.notify();
+    return this.history.at(-1);
+  }
+
+  addAlert(timestampUs, epoch, event) {
+    for (let i = this.history.length - 1; i >= 0; i -= 1) {
+      const frame = this.history[i];
+      if (frame.sourceEpoch !== epoch) break;
+      if (frame.timestampUs > timestampUs && i > 0) continue;
+      const time = Math.min(this.history.at(-1).sessionSeconds, frame.sessionSeconds + (timestampUs - frame.timestampUs) / 1e6);
+      if (Math.abs(timestampUs - frame.timestampUs) > ALERT_SETTINGS.maxGapMs * 1000) return;
+      this.alerts.push({ ...event, time });
+      if (this.alerts.length > 500) this.alerts.shift();
+      this.renderAlerts();
+      this.draw();
+      return;
+    }
+  }
+
+  renderAlerts() {
+    if (!this.notices) return;
+    this.notices.replaceChildren();
+    for (const event of this.alerts.slice(-6)) {
+      const button = document.createElement("button");
+      button.type = "button"; button.dataset.time = String(event.time);
+      const name = alertNames[event.key] ?? "姿态";
+      const caption = event.key.startsWith("health-") ? name + (event.tier === 2 ? "二级" : "一级") :
+        isNod(event.key) || event.key.startsWith("drive-") ? name : name + (event.level === 2 ? "重档" : "轻档");
+      button.textContent = `${event.time.toFixed(1)} s · ${caption}`;
+      this.notices.append(button);
+    }
   }
 
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
@@ -67,11 +127,25 @@ export class PoseTimeline {
 
   currentSnapshot() { return this.history[this.index] ?? null; }
 
+  readoutSnapshot() {
+    const snapshot = this.currentSnapshot();
+    return this.live && this.isCurrentSnapshot && !this.isCurrentSnapshot(snapshot) ? null : snapshot;
+  }
+
+  updateReadouts(snapshot) {
+    if (!this.readouts) return;
+    const values = snapshot ? this.anglesFor(snapshot) : [null, null, null];
+    for (let i = 0; i < 3; i += 1) {
+      if (this.readouts[i]) this.readouts[i].textContent = formatSigned(values[i]);
+    }
+  }
+
   present(immediate) {
     const snapshot = this.currentSnapshot(); if (!snapshot) return;
     this.current.textContent = formatDeviceTime(snapshot.timestampUs);
     this.hostTime.textContent = `接收于 ${formatHostTime(snapshot.receivedAt)}`;
     this.current.dataset.sequence = String(snapshot.sequence);
+    this.updateReadouts(this.readoutSnapshot());
     this.onSelect(snapshot, immediate);
     this.notify();
   }
@@ -141,26 +215,111 @@ export class PoseTimeline {
   }
 
   draw() {
-    if (!this.canvas.clientWidth) return;
+    const selected = this.readoutSnapshot();
+    this.updateReadouts(selected);
+    if (!this.canvases.some((canvas) => canvas.clientWidth)) return;
     this.lastDrawAt = performance.now();
-    const ctx = this.canvas.getContext("2d"), dpr = Math.min(devicePixelRatio, 2);
-    const width = Math.max(1, this.canvas.clientWidth), height = Math.max(1, this.canvas.clientHeight);
-    this.canvas.width = Math.round(width * dpr); this.canvas.height = Math.round(height * dpr); ctx.scale(dpr, dpr);
-    ctx.strokeStyle = "#e4edf8"; ctx.lineWidth = 1;
-    for (let row = 1; row < 4; row += 1) { const y = height * row / 4; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke(); }
-    if (this.history.length < 2) return;
-    // Render the entire retained interval with a bounded point count; older
-    // selected timestamps remain visible rather than disappearing off-chart.
-    const last = this.history.length - 1, step = Math.max(1, Math.ceil(this.history.length / 650));
-    let maxAngle = 15; for (const frame of this.history) maxAngle = Math.max(maxAngle, this.angleFor(frame));
-    const point = (index) => [index / last * width, height - 4 - this.angleFor(this.history[index]) / maxAngle * (height - 22)];
-    ctx.beginPath(); ctx.moveTo(...point(0));
-    for (let i = step; i < last; i += step) ctx.lineTo(...point(i));
-    ctx.lineTo(...point(last)); ctx.strokeStyle = "#598ccc"; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.lineTo(width, height); ctx.lineTo(0, height); ctx.closePath();
-    const fill = ctx.createLinearGradient(0, 0, 0, height); fill.addColorStop(0, "#598ccc28"); fill.addColorStop(1, "#598ccc02"); ctx.fillStyle = fill; ctx.fill();
-    const [x, y] = point(this.index); ctx.strokeStyle = this.live ? "#8bb4dd" : "#c7a35f";
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
-    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(Math.min(width - 3, Math.max(3, x)), y, 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    // Reuse each frame's angle triple across the three tracks.
+    const frames = this.nativeOnly ? this.history.filter(frame => frame.nativeAngles) : this.history;
+    const last = frames.length - 1, step = Math.max(1, Math.ceil(frames.length / 650));
+    const points = [];
+    let gap = false, prior = null;
+    for (let index = 0; index <= last; index += 1) {
+      const frame = frames[index];
+      gap ||= frame.clockReset || frame.dataGap || prior !== null && frame.sessionSeconds - prior > ALERT_SETTINGS.maxGapMs / 1000;
+      prior = frame.sessionSeconds;
+      if (index % step && index !== last && !gap) continue;
+      points.push({ time: prior, angles: this.anglesFor(frame), gap });
+      gap = false;
+    }
+    const angles = selected ? this.anglesFor(selected) : [];
+    this.canvases.forEach((canvas, axis) => this.drawTrack(canvas, axis, points, angles[axis]));
+  }
+
+  drawTrack(canvas, axis, points, selectedValue) {
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!width || !height) return;
+    const ctx = preparePlot(canvas, width, height);
+    const left = PLOT_LEFT, right = Math.max(left + 1, width - PLOT_RIGHT), top = 10, bottom = height - 19;
+    const first = this.history[0]?.sessionSeconds ?? 0, end = this.history.at(-1)?.sessionSeconds ?? first;
+    const xOf = (time) => left + (right - left) * (time - first) / Math.max(0.001, end - first);
+    const bands = ALERT_BANDS[axis];
+    let maxAbs = Math.max(bands?.[1] ?? 10, Math.abs(selectedValue ?? 0));
+    for (const { angles } of points) {
+      if (Number.isFinite(angles[axis])) maxAbs = Math.max(maxAbs, Math.abs(angles[axis]));
+    }
+    maxAbs = 5 * Math.ceil(maxAbs * 1.08 / 5);
+    const yOf = (value) => top + (maxAbs - value) / (2 * maxAbs) * (bottom - top);
+    ctx.lineWidth = 1;
+    ctx.font = '12px Inter, "Segoe UI", sans-serif'; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    if (bands) {
+      const [light, heavy] = bands, limits = [maxAbs, heavy, light, -light, -heavy, -maxAbs];
+      const colors = ["#f9d8d8", "#fff0c0", "#e4f3e9", "#fff0c0", "#f9d8d8"];
+      for (let i = 0; i < colors.length; i += 1) {
+        ctx.fillStyle = colors[i];
+        ctx.fillRect(left, yOf(limits[i]), right - left, yOf(limits[i + 1]) - yOf(limits[i]));
+      }
+    }
+    if (end > first) {
+      const divisions = width < 460 ? 3 : 5;
+      ctx.textAlign = "center";
+      for (let i = 0; i <= divisions; i += 1) {
+        const time = first + (end - first) * i / divisions, x = xOf(time);
+        ctx.strokeStyle = "#798ba330";
+        ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
+        if (axis === 2 || axis === this.canvases.length - 1) {
+          ctx.fillStyle = "#405b73";
+          ctx.textAlign = i === divisions ? "right" : i === 0 ? "left" : "center";
+          ctx.fillText(`${Number(time.toFixed(end - first < 10 ? 2 : 1))} s`, x, height - 8);
+        }
+      }
+    }
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#405b73";
+    for (const value of bands ? [bands[1], bands[0], 0, -bands[0], -bands[1]] : [maxAbs, 0, -maxAbs]) {
+      const y = yOf(value);
+      ctx.strokeStyle = value === 0 ? "#bacbde" : "#e4edf8";
+      ctx.setLineDash(value === 0 ? [3, 3] : []);
+      ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke();
+      ctx.fillText(`${value > 0 ? "+" : ""}${value}°`, left - 6, y);
+    }
+    ctx.setLineDash([]);
+    if (!points.length) return;
+
+    ctx.beginPath();
+    let previous = null;
+    for (const point of points) {
+      const value = point.angles[axis];
+      if (!Number.isFinite(value)) { previous = null; continue; }
+      const x = xOf(point.time), y = yOf(value);
+      if (previous === null || point.gap || Math.abs(previous - value) > 180) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+      previous = value;
+    }
+    ctx.strokeStyle = AXIS_COLORS[axis]; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.stroke();
+
+    for (const event of this.alerts) {
+      if (event.axis !== axis || event.time < first || event.time > end || !Number.isFinite(event.value)) continue;
+      const mx = xOf(event.time), my = Math.min(bottom - 5, Math.max(top + 5, yOf(event.value)));
+      const nod = isNod(event.key);
+      ctx.fillStyle = nod ? "#633da4" : event.key.startsWith("drive-") ? "#16538f" : event.level === 2 ? "#b32032" : "#8c5500";
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(mx, my - 5);
+      ctx.lineTo(mx + 5, my + (nod ? 0 : 4));
+      if (nod) ctx.lineTo(mx, my + 5);
+      ctx.lineTo(mx - 5, my + (nod ? 0 : 4)); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    const x = xOf(this.history[this.index]?.sessionSeconds ?? first);
+    ctx.strokeStyle = this.live ? "#8bb4dd" : "#c7a35f"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
+    if (Number.isFinite(selectedValue)) {
+      ctx.fillStyle = "#fff";
+      ctx.strokeStyle = AXIS_COLORS[axis];
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, yOf(selectedValue), 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 }

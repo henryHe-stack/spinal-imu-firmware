@@ -34,6 +34,6 @@ $samples=Join-Path $out 'samples'
 [void][IO.Directory]::CreateDirectory($samples)
 Get-ChildItem -LiteralPath (Join-Path $project 'data/示例数据') -Filter '*.bin' | Copy-Item -Destination $samples -Force
 $measurement=Join-Path $project 'pc_f103_dashboard/src'
-$sources=@('Dashboard.cs','DeviceControl.cs','DeviceControlForm.cs','MeasurementProfile.cs','Recording.cs','SerialLink.cs','Sources.cs','WireModel.cs') | ForEach-Object { Join-Path $measurement $_ }
+$sources=@('Dashboard.cs','DeviceControl.cs','DeviceControlForm.cs','MeasurementProfile.cs','PostureAlerts.cs','Recording.cs','SerialLink.cs','Sources.cs','WireModel.cs') | ForEach-Object { Join-Path $measurement $_ }
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /utf8output /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$out/Microsoft.Web.WebView2.Core.dll" "/reference:$out/Microsoft.Web.WebView2.WinForms.dll" "/out:$out/颈部姿态三维工作站.exe" (Join-Path $PSScriptRoot 'DesktopHost.cs') (Join-Path $PSScriptRoot 'MeasurementDisplay.cs') @sources
 if ($LASTEXITCODE -ne 0){throw 'Desktop build failed'}

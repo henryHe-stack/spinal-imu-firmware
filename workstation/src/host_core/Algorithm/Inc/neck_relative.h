@@ -3,7 +3,7 @@
  * Hamilton active wxyz. Measured q maps SENSOR -> REGISTERED COMMON WORLD.
  * Mount q maps SENSOR -> LOCAL ANATOMICAL BODY. These are different rotations.
  * q_world_body = q_world_sensor * inverse(q_body_sensor).
- * Relative Euler values use Rz(axial)*Ry(flexion)*Rx(right_lateral), NOT S03.
+ * Relative Euler values use Rz(axial)*Rx(-left_lateral)*Ry(flexion), NOT S03.
  * Common-world registration and timing metadata are caller declarations,
  * not evidence of actual heading alignment or hardware synchronization.
  */

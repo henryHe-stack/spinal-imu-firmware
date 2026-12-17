@@ -29,24 +29,130 @@
             <option>921600</option>
           </select>
         </div>
-        <div class="port-config"><label for="demoMode">模拟场景</label><select id="demoMode"><option value="driving">驾驶验证</option><option value="motion">连续运动</option></select></div>
-        <button id="demoButton" class="button button-secondary" type="button">运行模拟数据</button>
         <button id="connectButton" class="button button-primary" type="button">
           <span class="button-dot"></span><span>连接串口</span>
         </button>
+        <div class="port-config">
+          <label for="demoMode">模拟测试</label>
+          <select id="demoMode">
+            <option value="driving">驾驶验证</option>
+            <option value="motion">连续运动</option>
+            <option value="alarm">前屈轻档、重档与点头</option>
+            <option value="mirror">后视镜：左右扫视与持续转头</option>
+            <option value="driver-assist">驾驶：低头、转头、侧屈与点头</option>
+            <option value="repeat-down">驾驶：反复低头与缓慢垂头</option>
+            <option value="side">侧倾轻档与重档</option>
+            <option value="all">三节点联动</option>
+            <option value="C0">仅 C0 转动</option>
+            <option value="C4">仅 C4 转动</option>
+            <option value="C7">仅 C7 转动</option>
+          </select>
+        </div>
+        <button id="demoButton" class="button button-secondary" type="button">运行模拟数据</button>
       </div>
     </header>
 
     <main class="workspace">
-      <div class="workspace-heading"><div><span class="page-kicker">运动学观测 / 驾驶工况</span><p>三节点姿态、区域运动与时间回看</p></div><span class="session-indicator"><i></i> 本地采集工作区</span></div>
+      <div class="workspace-heading"><div><span class="page-kicker">颈椎姿态监测</span><p>查看三维姿态、角度曲线和报警记录</p></div><span class="session-indicator"><i></i> 本地采集</span></div>
+      <section class="panel posture-alert" aria-label="实时姿态提醒" data-level="0">
+        <div><strong class="posture-title">姿态提醒</strong><p id="postureStatus" role="status" aria-live="polite">等待连接真实串口并归零</p></div>
+        <label id="postureSoundOption"><input type="checkbox" id="postureSound"> 提示音</label>
+      </section>
+      <section id="driverAssist" class="panel driver-panel" data-level="0" aria-labelledby="driverTitle">
+        <div class="driver-main">
+          <div><strong id="driverTitle">驾驶辅助提醒 <small>试用</small></strong>
+            <p id="driverStatus" role="status" aria-live="polite">驾驶辅助未开启</p></div>
+          <div class="driver-controls">
+            <label><input type="checkbox" id="driverEnabled"> 启用驾驶模式</label>
+            <label><input type="checkbox" id="driverSound"> 驾驶提示音</label>
+            <label><input type="checkbox" id="driverVoice"> 中文驾驶语音</label>
+            <button type="button" id="driverReference" class="button button-secondary" disabled>设置前方参考</button>
+          </div>
+        </div>
+        <p id="driverSummary"></p>
+        <details><summary>驾驶模式与后视镜观察规则</summary><p>停车时设置：确认贴装 → 三节点配准并归零 → 面向正前方 → 设置前方参考。请在停车或台架环境测试。未开启驾驶模式时保留 10 秒实验预警。</p>
+          <p>短暂看镜、回正和左右扫视不累计。单侧持续转头 ≥35° 满 3.5 秒，或 ≥60° 满 3 秒才提醒；无法识别实际注视目标。</p>
+          <p>低头 ≥20° / 30° / 45° 分别持续 4 / 2.5 / 1.5 秒；同侧侧屈 ≥20° 满 5 秒。低头并转头、30 秒内反复低头、连续点头与反复垂头分别判定。</p>
+          <p>黄色为长时间姿态提示，不响铃；橙色为持续或反复偏转；红色为大幅低头或反复点头。声音和语音按需勾选。请保持应用运行，系统休眠或暂停采集会中断检测。</p>
+          <p>仅观察 C0 相对 C7 的头颈动作，不读取车速、眼睛视线或清醒程度；不会控制车辆。未提醒不代表驾驶状态安全。</p></details>
+      </section>
+      <section id="desktopTools" class="panel desktop-tools" aria-label="工作站采集与记录" hidden>
+        <div class="workspace-actions">
+          <button type="button" id="desktopConfig" class="button button-secondary">安装配置</button>
+          <button type="button" id="desktopZero" class="button button-secondary" disabled>请求 D0 归零</button>
+          <button type="button" id="desktopControl" class="button button-secondary" disabled>板端控制</button>
+          <button type="button" id="desktopRecord" class="button button-secondary" disabled>开始记录</button>
+          <button type="button" id="desktopReplay" class="button button-secondary">打开 BIN 回放</button>
+          <button type="button" id="desktopPause" class="button button-secondary" hidden>暂停文件读取</button>
+        </div>
+        <p id="desktopLinkStatus">D0 样机：先核对安装配置，再连接串口。</p>
+        <p id="desktopRecordStatus" hidden></p>
+      </section>
       <nav class="workspace-nav" aria-label="工作窗口">
         <div class="workspace-tabs" role="tablist" aria-label="监测工作窗口">
+          <button id="tab-setup" class="setup-tab" type="button" role="tab" aria-selected="false" aria-controls="window-setup" tabindex="-1" data-window="setup"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="M10 2v4m0 8v4M2 10h4m8 0h4"/></svg>贴装与归零</button>
           <button id="tab-pose" type="button" role="tab" aria-selected="true" aria-controls="window-pose" tabindex="0" data-window="pose"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2 6 3v9l-6 4-6-4V5Zm-6 3 6 4 6-4M10 9v9" /></svg>姿态重建</button>
           <button id="tab-curves" type="button" role="tab" aria-selected="false" aria-controls="window-curves" tabindex="-1" data-window="curves"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v14h14M4 12l3-5 4 7 3-9 3 5" /></svg>数据曲线</button>
           <button id="tab-diagnostics" type="button" role="tab" aria-selected="false" aria-controls="window-diagnostics" tabindex="-1" data-window="diagnostics"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 10h4l2-6 4 12 2-6h4M4 3h12M4 17h3" /></svg>采集诊断</button>
         </div>
-        <span class="workspace-nav-note">共享采集 · 同步回看</span>
+        <span class="workspace-nav-note">实物使用前，请先完成贴装与归零</span>
       </nav>
+      <section id="window-setup" class="workspace-window" role="tabpanel" aria-labelledby="tab-setup" hidden>
+        <div class="setup-grid">
+          <article class="panel placement-guide" aria-labelledby="placementTitle">
+            <header class="panel-heading"><div><p class="section-index">第 1 步 · 贴装</p><h2 id="placementTitle">找到 C7，贴好传感器</h2></div></header>
+            <div class="placement-content">
+              <p class="placement-lead">C7 在后颈正中，靠近脖子和上背交界处。<strong>最凸的骨点不一定是 C7。</strong></p>
+              <figure class="placement-figure">
+                <svg viewBox="0 0 408 195" role="img" aria-labelledby="c7FigureTitle c7FigureDesc">
+                  <title id="c7FigureTitle">后视示意：C7 位于 C6 与 T1 之间</title>
+                  <desc id="c7FigureDesc">沿后颈正中向下依次是 C6、C7、T1。将传感器的芯片中心对准 C7 的骨性凸起。示意不按比例。</desc>
+                  <path d="M31 179Q34 158 56 151L112 134Q129 129 134 111L139 83Q115 70 115 46Q115 12 163 12Q210 12 210 46Q210 70 188 83L192 111Q198 129 215 134L271 151Q293 158 296 179Z" fill="#e6eef6" stroke="#a0b5c8" stroke-width="2"/>
+                  <path d="M163 54V178" stroke="#7892ac" stroke-width="1.5" stroke-dasharray="4 4"/>
+                  <path d="M163 104H223M163 129H223M163 154H223" fill="none" stroke="#768fa8" stroke-width="1.5"/>
+                  <circle cx="163" cy="104" r="4.5" fill="#687e96"/><circle cx="163" cy="154" r="4.5" fill="#687e96"/>
+                  <rect x="149" y="117" width="28" height="24" rx="5" fill="#13658d" stroke="#fff" stroke-width="2"/>
+                  <circle cx="163" cy="129" r="3" fill="#fff"/>
+                  <text x="232" y="108" font-size="14" fill="#536b83">C6 · 上方</text>
+                  <rect x="224" y="116" width="159" height="26" rx="5" fill="#13658d"/>
+                  <text x="232" y="134" font-size="14" font-weight="bold" fill="#fff">C7 · IMU 中心对准此处</text>
+                  <text x="232" y="158" font-size="14" fill="#536b83">T1 · 靠上背</text>
+                </svg>
+                <figcaption>从背后看 · 只示意相邻顺序，不能按图量距离</figcaption>
+              </figure>
+              <ol class="placement-steps">
+                <li><strong>略低头，找凸起。</strong>坐直，放松双肩。用指腹沿后颈正中向下轻摸，到脖子根部，找上下相邻的两个骨点。</li>
+                <li><strong>慢慢抬头，比较两个骨点。</strong>用两根手指分别轻放在这两个点上，缓慢抬头到平视。留意哪个点变得不明显，哪个点仍能摸到。</li>
+                <li><strong>判断 C7 的大致位置。</strong>如果上方的点变得不明显，它可能是 C6；紧挨它下方、位置相对稳定的点可能是 C7。再往下是 T1。分不清时先别贴，请专业人员复核。</li>
+                <li><strong>对准并贴稳。</strong>保持自然坐姿，用指尖轻触刚找到的位置，将 C7 节点的芯片中心对准该处贴好。检查贴片没有歪斜、翘边，排线没有拉紧。</li>
+              </ol>
+              <p class="placement-note">不要用力按压或强行后仰。近期颈部受伤，或出现疼痛、麻木、头晕时，请停止操作。</p>
+              <label class="placement-confirm"><input type="checkbox" id="c7PlacementConfirmed"> 已核对 C7 位置和朝向，贴片稳固</label>
+              <p class="placement-note">换人、重贴或移位后，请取消勾选，重新复核并归零。摄像头只看坐姿，不能确认贴装位置。</p>
+            </div>
+          </article>
+          <section id="cameraNeutral" class="panel camera-neutral" data-state="idle" aria-labelledby="cameraNeutralTitle">
+            <header class="panel-heading"><div><p class="section-index">第 2 步 · 归零</p><h2 id="cameraNeutralTitle">摄像头确定中立位</h2></div></header>
+        <div class="camera-neutral-grid">
+          <div class="camera-preview"><p class="camera-off">摄像头未开启</p><video muted playsinline aria-label="侧坐姿态摄像头画面"></video><canvas aria-label="头颈肩姿态参考线"></canvas><span>按参考照片侧坐 · 头、颈、肩部入镜即可 · 摄像头保持水平</span></div>
+          <div class="camera-instructions">
+            <p>确认 C7 贴装后，连接三个 IMU。按画面提示侧坐，让头、颈和肩部入镜，姿势符合参考并稳定 3 秒后自动归零。</p>
+            <div class="camera-actions"><label>摄像头 <select data-camera-select aria-label="校准摄像头"><option value="">系统默认摄像头</option></select></label><label><input data-camera-voice type="checkbox" checked> 中文语音提示</label></div>
+            <div class="camera-actions"><button class="button button-primary" data-camera-start type="button">开始摄像头校准</button><button class="button button-secondary" data-camera-stop type="button" disabled>取消校准</button></div>
+            <p data-camera-status role="status" aria-live="polite">请先完成 C7 贴装确认，并连接三个 IMU。</p>
+            <progress max="1" value="0" aria-label="中立位稳定进度"></progress>
+            <p data-camera-metrics class="camera-metrics">等待有效侧坐姿态</p>
+            <details><summary>中立位判据设置</summary><div class="camera-settings">
+              <label>耳眼连线目标倾角（°）<input data-camera-pitch type="number" min="-60" max="60" step="0.5" value="31.5"></label>
+              <label>倾角允许偏差（°）<input data-camera-tolerance type="number" min="2" max="20" step="1" value="8"></label>
+              <label>耳肩前后偏移目标<input data-camera-target-offset type="number" min="-1" max="1" step="0.001" value="0.044"></label>
+              <label>耳肩前后偏移允许偏差<input data-camera-offset type="number" min="0.03" max="0.5" step="0.005" value="0.145"></label>
+            </div><p>当前标准来自四张参考照片：图像倾角目标 31.5° ± 8°，耳肩前后偏移目标 0.044 ± 0.145。偏移以可见耳肩的竖直距离归一化，向身体前方为正；不使用髋部或画面外推测点。这里的图像倾角只用于匹配照片姿态，IMU 在该姿态归零，后续运动角度由 IMU 计算。只在本机处理视频。</p></details>
+          </div>
+        </div>
+          </section>
+        </div>
+      </section>
       <section class="system-strip" aria-label="系统状态">
         <div class="status-primary">
           <span id="connectionLamp" class="status-lamp status-idle"></span>
@@ -89,6 +195,24 @@
             </div>
             <div class="layer-controls"><label><input id="seatGhost" type="checkbox" checked />座椅透视</label><label><input id="bodyGhost" type="checkbox" />人体透视</label></div>
           </div>
+          <div class="mount-toolbar" aria-label="IMU 安装朝向与方向对齐">
+            <label class="mount-select-wrap">
+              <span>IMU 安装朝向</span>
+              <select id="mountPreset">
+                <option value="back-neck" selected>后颈贴附（芯片朝后）</option>
+                <option value="back-neck-inverted">后颈倒贴（排线朝上）</option>
+                <option value="flat-up">水平平放（芯片朝上）</option>
+                <option value="body-s06">S06 身体系（X前Y左Z上）</option>
+                <option value="identity">原始坐标（芯片朝前）</option>
+              </select>
+            </label>
+            <div class="mount-invert-group" aria-label="单轴方向微调">
+              <label><input id="invertFlexion" type="checkbox" />前屈反向</label>
+              <label><input id="invertLateral" type="checkbox" />侧倾反向</label>
+              <label><input id="invertAxial" type="checkbox" />旋转反向</label>
+              <button id="batchMount" type="button" class="text-button" title="仅用于未配准预览：后颈贴附，反转屈伸和旋转">921 样本方向</button>
+            </div>
+          </div>
           <div class="spine-stage">
             <canvas id="spineCanvas" aria-label="由 C0、C4、C7 姿态驱动的驾驶员人体与脊柱模型"></canvas>
             <div class="view-tools" data-view="spine" aria-label="驾驶员模型视图控制">
@@ -105,17 +229,44 @@
               <span class="scene-status-dot"></span>
               <strong id="modelState">等待三节点数据</strong>
             </div>
-            <div class="scene-caption"><span>区域姿态示意</span><span>拖动旋转 · 滚轮缩放 · 右键平移</span></div>
+            <div class="scene-caption"><span>区域姿态示意 · 前屈+/后仰− · 左倾+/右倾− · 左转+/右转−</span><span>拖动旋转 · 滚轮缩放 · 右键平移</span></div>
           </div>
-          <footer class="relative-readouts">
-            <div><span>C0 → C4 相对角</span><strong id="c0c4Angle">—</strong></div>
-            <div><span>C4 → C7 相对角</span><strong id="c4c7Angle">—</strong></div>
-            <div><span>C0 → C7 总相对角</span><strong id="c0c7Angle">—</strong></div>
+          <footer class="relative-readouts" aria-label="分轴相对角读数">
+            <div class="rel-pair-card" data-pair="C0C4">
+              <div class="rel-pair-head"><span>C0–C4 相对角</span><small>上颈段</small></div>
+              <div class="rel-axes">
+                <div><span class="axis-tag axis-flexion">前屈/后仰</span><strong id="c0c4Flexion" data-rel="C0C4:flexion">—</strong></div>
+                <div><span class="axis-tag axis-lateral">侧倾</span><strong id="c0c4Lateral" data-rel="C0C4:lateral">—</strong></div>
+                <div><span class="axis-tag axis-axial">旋转</span><strong id="c0c4Axial" data-rel="C0C4:axial">—</strong></div>
+              </div>
+            </div>
+            <div class="rel-pair-card" data-pair="C4C7">
+              <div class="rel-pair-head"><span>C4–C7 相对角</span><small>下颈段</small></div>
+              <div class="rel-axes">
+                <div><span class="axis-tag axis-flexion">前屈/后仰</span><strong id="c4c7Flexion" data-rel="C4C7:flexion">—</strong></div>
+                <div><span class="axis-tag axis-lateral">侧倾</span><strong id="c4c7Lateral" data-rel="C4C7:lateral">—</strong></div>
+                <div><span class="axis-tag axis-axial">旋转</span><strong id="c4c7Axial" data-rel="C4C7:axial">—</strong></div>
+              </div>
+            </div>
+            <div class="rel-pair-card" data-pair="C0C7">
+              <div class="rel-pair-head"><span>C0–C7 相对角</span><small>整体</small></div>
+              <div class="rel-axes">
+                <div><span class="axis-tag axis-flexion">前屈/后仰</span><strong id="c0c7Flexion" data-rel="C0C7:flexion">—</strong></div>
+                <div><span class="axis-tag axis-lateral">侧倾</span><strong id="c0c7Lateral" data-rel="C0C7:lateral">—</strong></div>
+                <div><span class="axis-tag axis-axial">旋转</span><strong id="c0c7Axial" data-rel="C0C7:axial">—</strong></div>
+              </div>
+            </div>
           </footer>
           <section class="drive-monitor" aria-label="驾驶姿态预警">
-            <header><h3>驾驶姿态预警</h3><span id="drivePhase"></span></header>
+            <header><h3>实验对照 · 10 秒规则</h3><span id="drivePhase"></span></header>
             <div class="drive-rules"><div><small>颈部整体 · C0 相对 C7</small><strong id="driveMain">等待数据</strong></div><div><small title="C4 沿用带前后方向的总重力倾角及独立侧屈角。混合动作时，其读数可与三节点前屈角不同。">C4 对照 · 重力倾角</small><strong id="driveC4">等待数据</strong></div></div>
+            <div class="drive-rules" aria-label="分段最短相对旋转角">
+              <div><small>上段合角</small><strong id="c0c4Angle">—</strong></div>
+              <div><small>下段合角</small><strong id="c4c7Angle">—</strong></div>
+              <div><small>C0–C7 整体合角</small><strong id="c0c7Angle">—</strong></div>
+            </div>
           </section>
+          <div id="angleQuality" role="status" style="padding:4px 12px;font-size:13px">YZX · 等待三节点</div>
           <details class="segment-panel" id="segmentPanel">
             <summary>分段角度 <span id="segmentState">等待三节点</span></summary>
             <table aria-label="分段有符号角度（度）">
@@ -131,11 +282,27 @@
           </details>
           <section class="timeline-panel" aria-label="姿态时间轴">
             <header>
-              <div><h3>姿态回看</h3><span class="timeline-description">选择时间，联动查看模型、曲线与节点姿态</span></div>
+              <div><h3>姿态回看</h3><span class="timeline-description">C0–C7 相对角 · 点击曲线按时间查看姿态</span></div>
               <div class="timeline-status"><span id="timelineMode" class="live-badge">实时</span><div><strong id="timelineCurrent">—</strong><span id="timelineHostTime" class="timeline-host-time">等待采集数据</span></div></div>
             </header>
             <div class="timeline-body">
-              <div class="timeline-chart-wrap"><span class="chart-label">C0–C7 相对角</span><canvas id="timelineCanvas" aria-label="点击曲线选择历史姿态"></canvas><input id="timelineRange" type="range" min="0" max="0" value="0" aria-label="选择历史姿态时间" disabled /></div>
+              <div class="timeline-legend" aria-label="曲线图例"><span>正常带</span><span>轻档角度带</span><span>重档角度带</span><span>▲ 姿态提醒</span><span>◆ 点头</span><span class="driver-legend">▲ 驾驶提醒</span></div>
+              <div class="timeline-tracks" aria-label="C0 相对 C7 分轴曲线">
+                <div class="timeline-track timeline-track-flexion">
+                  <div class="timeline-track-heading"><span>前屈/后仰</span><strong id="timelineFlexion">—</strong></div>
+                  <canvas data-timeline-axis="flexion" aria-label="前屈后仰曲线，点击选帧"></canvas>
+                </div>
+                <div class="timeline-track timeline-track-lateral">
+                  <div class="timeline-track-heading"><span>侧倾</span><strong id="timelineLateral">—</strong></div>
+                  <canvas data-timeline-axis="lateral" aria-label="侧倾曲线，点击选帧"></canvas>
+                </div>
+                <div class="timeline-track timeline-track-axial">
+                  <div class="timeline-track-heading"><span>旋转</span><strong id="timelineAxial">—</strong></div>
+                  <canvas data-timeline-axis="axial" aria-label="旋转曲线，点击选帧"></canvas>
+                </div>
+              </div>
+              <div id="timelineAlerts" class="timeline-legend timeline-alerts" aria-label="最近触发的报警"></div>
+              <input id="timelineRange" type="range" min="0" max="0" value="0" aria-label="选择历史姿态时间" disabled />
               <div id="timelineTicks" class="timeline-ticks" aria-label="可跳转时间戳"></div>
               <div class="timeline-controls">
                 <div class="playback-controls"><button id="previousFrame" type="button" title="上一帧" aria-label="上一帧" disabled>‹</button><button id="playbackButton" type="button" title="播放或暂停历史姿态" aria-label="播放历史姿态" disabled>▶</button><button id="nextFrame" type="button" title="下一帧" aria-label="下一帧" disabled>›</button></div>
@@ -166,7 +333,7 @@
                   <button type="button" data-action="reset" title="复位视角" aria-label="复位 C0 视角">↺</button>
                 </div>
               </div>
-              <div class="angle-grid"><div><span>ROLL</span><strong data-field="roll">—</strong></div><div><span>PITCH</span><strong data-field="pitch">—</strong></div><div><span>YAW</span><strong data-field="yaw">—</strong></div></div>
+              <div class="angle-grid"><div><span>前屈/后仰</span><strong data-field="flexion">—</strong></div><div><span>侧倾</span><strong data-field="lateral">—</strong></div><div><span>旋转</span><strong data-field="axial">—</strong></div></div>
             </div>
             <footer><span data-field="quaternion">q = [—]</span><span data-field="calibration">CAL —</span></footer>
           </article>
@@ -181,7 +348,7 @@
                   <button type="button" data-action="reset" title="复位视角" aria-label="复位 C4 视角">↺</button>
                 </div>
               </div>
-              <div class="angle-grid"><div><span>ROLL</span><strong data-field="roll">—</strong></div><div><span>PITCH</span><strong data-field="pitch">—</strong></div><div><span>YAW</span><strong data-field="yaw">—</strong></div></div>
+              <div class="angle-grid"><div><span>前屈/后仰</span><strong data-field="flexion">—</strong></div><div><span>侧倾</span><strong data-field="lateral">—</strong></div><div><span>旋转</span><strong data-field="axial">—</strong></div></div>
             </div>
             <footer><span data-field="quaternion">q = [—]</span><span data-field="calibration">CAL —</span></footer>
           </article>
@@ -196,7 +363,7 @@
                   <button type="button" data-action="reset" title="复位视角" aria-label="复位 C7 视角">↺</button>
                 </div>
               </div>
-              <div class="angle-grid"><div><span>ROLL</span><strong data-field="roll">—</strong></div><div><span>PITCH</span><strong data-field="pitch">—</strong></div><div><span>YAW</span><strong data-field="yaw">—</strong></div></div>
+              <div class="angle-grid"><div><span>前屈/后仰</span><strong data-field="flexion">—</strong></div><div><span>侧倾</span><strong data-field="lateral">—</strong></div><div><span>旋转</span><strong data-field="axial">—</strong></div></div>
             </div>
             <footer><span data-field="quaternion">q = [—]</span><span data-field="calibration">CAL —</span></footer>
           </article>
@@ -207,13 +374,14 @@
       <section id="window-curves" class="workspace-window" role="tabpanel" aria-labelledby="tab-curves" hidden>
         <article class="panel curves-panel">
           <header class="panel-heading curves-heading">
-            <div><p class="section-index">KINEMATIC SIGNALS</p><h2>运动数据曲线</h2><p class="panel-description">三个节点，共用时间坐标；选中任意时刻，联动回看对应姿态。</p></div>
+            <div><p class="section-index">KINEMATIC SIGNALS</p><h2>运动数据曲线</h2><p class="panel-description">三个节点与三轴相对角共用时间坐标；选中任意时刻，联动回看对应姿态。</p></div>
             <div class="curve-selection"><span id="curveMode" class="live-badge">实时</span><div><span>选中设备时间</span><strong id="curveSelectedTime">—</strong></div></div>
           </header>
           <div class="curve-toolbar">
             <div class="curve-modes" role="group" aria-label="曲线类型">
               <button type="button" data-curve-mode="nodes" aria-pressed="true">IMU 数据</button>
               <button type="button" data-curve-mode="relative" aria-pressed="false">相对角</button>
+              <button type="button" data-curve-mode="total" aria-pressed="false">最短合角</button>
             </div>
             <div class="curve-filters">
               <label id="signalControl">信号<select id="curveSignal"><option value="orientation">姿态角</option><option value="acceleration">加速度</option><option value="gyroscope">角速度</option></select></label>
@@ -221,13 +389,14 @@
               <button id="resetCurveRange" class="text-button" type="button">复位范围</button>
             </div>
           </div>
-          <div class="curve-context"><div id="curveLegend" class="curve-legend" aria-label="显示曲线"></div><span id="curveReference">姿态角 / ° · 与模型使用相同中立位</span></div>
+          <div class="curve-context"><div id="curveLegend" class="curve-legend" aria-label="显示曲线"></div><span id="curveReference">姿态角 / ° · 前屈+ 后仰− · 左倾+ 右倾− · 左转+ 右转−</span></div>
           <div id="nodeCharts" class="node-charts" aria-label="三个 IMU 的数据曲线"></div>
-          <div id="relativeCharts" class="relative-charts" hidden></div>
-          <div class="curve-footer"><span id="curveHint">等待完整三节点数据；可先运行模拟数据。</span><span>滚轮缩放 · 拖动平移 · 点击选帧</span></div>
+          <div id="relativeCharts" class="relative-charts" aria-label="三轴相对角曲线" hidden></div>
+          <div id="totalChart" class="relative-charts total-chart" aria-label="最短相对旋转角" hidden></div>
+          <div class="curve-footer"><span id="curveHint">请连接样机，等待完整三节点数据。</span><span>滚轮缩放 · 拖动平移 · 点击选帧</span></div>
           <div id="curveTimelineSlot" class="curve-timeline-slot"></div>
         </article>
-        <p class="curve-footnote">相对角为两节点四元数的最短旋转角（0–180°），不表示单一方向的屈伸角。横轴为会话时间，设备时间保留在游标与回看栏。</p>
+        <p class="curve-footnote">相对角按前屈/后仰（前屈+ / 后仰−）、侧倾（左倾+ / 右倾−）、旋转（左转+ / 右转−）分别输出 C0–C4、C4–C7、C0–C7 三个节点对的有符号相对值，与模型安装朝向及中立位保持一致。横轴为会话时间，设备时间保留在游标与回看栏。</p>
       </section>
 
       <section id="window-diagnostics" class="workspace-window" role="tabpanel" aria-labelledby="tab-diagnostics" hidden>
@@ -242,7 +411,6 @@
           <div class="quality-item"><span>串口字节</span><strong id="byteCount">0 B</strong><small>本次连接累计接收</small></div>
           <div class="stream-log"><span>最近数据</span><code id="latestLine">尚未接收串口数据。</code></div>
         </div>
-        <p id="desktopMeasurementHelp" hidden>正式测量与记录 · D0</p>
         <div class="device-commands" aria-label="设备控制">
           <button class="text-button" type="button" data-device-command="1">开始上传</button>
           <button class="text-button" type="button" data-device-command="2">停止上传</button>

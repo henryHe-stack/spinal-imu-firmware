@@ -1,0 +1,4 @@
+NECK_F103_D1_CAPTURE_V1
+start_tx=0
+start_emit=0
+mode=SYNTHETIC_SINGLE_MOVING_NODE

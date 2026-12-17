@@ -33,7 +33,7 @@ namespace NeckF103
         { ulong ticks=(ulong)watch.ElapsedTicks,f=(ulong)Stopwatch.Frequency; return ticks/f*1000000+(ticks%f)*1000000/f; }
         public ulong Now { get { return Kind=="REPLAY"?(ulong)Math.Max(0,Interlocked.Read(ref replayTime)):Microseconds(clock); } }
         private void Begin(string kind,MeasurementProfile profile=null)
-        { if(BeforeStart!=null) BeforeStart(); Stop(); Kind=kind; Pipe.Profile=profile; Pipe.Reset(); LastError=""; cancel=false; serialStop.Reset(); Active=true; clock.Restart(); Plan=null; serialSession=null; }
+        { if(BeforeStart!=null) BeforeStart(); Stop(); Kind=kind; Pipe.Profile=profile; Pipe.LivePostureAlerts=kind=="SERIAL"; Pipe.Reset(); LastError=""; cancel=false; serialStop.Reset(); Active=true; clock.Restart(); Plan=null; serialSession=null; }
         public void StartSimulation(bool single,bool scripted)
         {
             Begin("SIM"); State=single?"SIM 单C4":"SIM 三节点";
